@@ -1,0 +1,15 @@
+Uruchomienie:
+
+Z katalogu projektu:
+    docker compose exec db psql -U pseudonymizer -d pseudonymizer
+    \password pseudonymizer
+        należy dwukrotnie wkleić wartość z POSTGRES_PASSWORD z .env
+    \q
+    .\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload
+    Poczekać na komunikat "INFO:    Application startup complete."
+
+Z katalogu 'frontend':
+    npm run dev
+
+Strona:
+    http://localhost:5173

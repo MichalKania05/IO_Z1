@@ -1,0 +1,32 @@
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Python environments, bytecode, and test/tool caches
+.venv/
+.venv-*/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Frontend dependencies and build output
+node_modules/
+dist/
+
+# Local database, uploaded media, and generated files
+*.sqlite
+*.sqlite3
+*.db
+/storage/
+/postgres_data/
+
+# Logs and operating-system files
+*.log
+Thumbs.db
+.DS_Store
