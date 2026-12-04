@@ -24,6 +24,8 @@ export default function StreamPlayer({
   const [previewUrl, setPreviewUrl] = useState("");
   const [result, setResult] = useState<MediaResponse | null>(null);
   const [isAudio, setIsAudio] = useState(false);
+  const [processingProgress, setProcessingProgress] = useState(0);
+  const [processingStage, setProcessingStage] = useState("");
 
   useEffect(
     () => () => {
@@ -48,16 +50,32 @@ export default function StreamPlayer({
     event.preventDefault();
     setError("");
     setStatusMessage("");
+    setProcessingProgress(0);
+    setProcessingStage("");
     if (!file) {
       setError("Wybierz plik MP4, MOV lub MP3.");
       return;
     }
     setBusy(true);
+    let progressTimer: number | undefined;
     try {
       setStatusMessage("Wysyłanie i weryfikowanie pliku…");
       const uploaded = await api.uploadMedia(token, file);
       setStatusMessage("Plik przyjęto. Trwa pseudonimizacja…");
+      setProcessingProgress(5);
+      setProcessingStage("Weryfikowanie i przygotowanie pliku");
+      progressTimer = window.setInterval(async () => {
+        try {
+          const progress = await api.getProcessingProgress(token, uploaded.id);
+          setProcessingProgress(progress.percent);
+          setProcessingStage(progress.stage);
+        } catch {
+          // Zachowujemy ostatni znany postęp przy chwilowym błędzie odpytywania.
+        }
+      }, 500);
       const processed = await api.processMedia(token, uploaded.id, language);
+      setProcessingProgress(100);
+      setProcessingStage("Zakończono");
       await showResult(processed.media);
       setStatusMessage(
         `Gotowe. Zmodyfikowano słowa: ${processed.removed_words.toLocaleString("pl-PL")}.`,
@@ -70,6 +88,7 @@ export default function StreamPlayer({
       );
       setStatusMessage("");
     } finally {
+      if (progressTimer !== undefined) window.clearInterval(progressTimer);
       setBusy(false);
     }
   }
@@ -78,6 +97,8 @@ export default function StreamPlayer({
     event.preventDefault();
     setError("");
     setStatusMessage("");
+    setProcessingProgress(0);
+    setProcessingStage("");
     setBusy(true);
     try {
       setStatusMessage("Łączenie ze źródłem RTSP i przetwarzanie…");
@@ -179,6 +200,20 @@ export default function StreamPlayer({
 
           {error && <p className="form-message form-message--error" role="alert">{error}</p>}
           {statusMessage && <p className="form-message form-message--info" role="status">{statusMessage}</p>}
+          {busy && processingStage && (
+            <div className="processing-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={processingProgress}>
+              <div className="processing-progress__label">
+                <span>{processingStage}</span>
+                <strong>{processingProgress}%</strong>
+              </div>
+              <div className="processing-progress__track">
+                <div
+                  className="processing-progress__fill"
+                  style={{ width: `${processingProgress}%` }}
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="preview-column">

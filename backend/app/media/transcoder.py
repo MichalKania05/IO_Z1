@@ -2,6 +2,8 @@
 
 import math
 import subprocess
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -84,6 +86,7 @@ class FFmpegTranscoder:
         media: MediaInfo,
         duration_seconds: float,
         output_arguments: list[str],
+        on_progress: Callable[[int, str], None] | None = None,
     ) -> None:
         arguments = [
             settings.ffmpeg_binary,
@@ -92,6 +95,8 @@ class FFmpegTranscoder:
             "error",
             "-nostdin",
             "-n",
+            "-progress",
+            "pipe:1",
             *self._input_arguments(media),
             "-t",
             f"{duration_seconds:.6f}",
@@ -103,23 +108,51 @@ class FFmpegTranscoder:
             else duration_seconds * 3 + 30
         )
         try:
-            result = subprocess.run(
+            process = subprocess.Popen(
                 arguments,
-                capture_output=True,
-                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=timeout_seconds,
             )
         except FileNotFoundError as error:
             raise MediaToolUnavailable("Nie znaleziono programu FFmpeg.") from error
+        if process.stdout is None or process.stderr is None:
+            process.kill()
+            raise MediaTranscodeError("Nie można odczytać postępu FFmpeg.")
+
+        elapsed_start = time.monotonic()
+        completed_seconds = 0.0
+        try:
+            for line in process.stdout:
+                if time.monotonic() - elapsed_start > timeout_seconds:
+                    process.kill()
+                    raise subprocess.TimeoutExpired(arguments, timeout_seconds)
+                key, separator, value = line.strip().partition("=")
+                if separator and key in {"out_time_us", "out_time_ms"}:
+                    try:
+                        if key == "out_time_us":
+                            completed_seconds = float(value) / 1_000_000
+                        else:
+                            completed_seconds = float(value) / 1_000
+                    except ValueError:
+                        continue
+                    ratio = min(1.0, max(0.0, completed_seconds / duration_seconds))
+                    if on_progress:
+                        on_progress(
+                            15 + int(ratio * 80),
+                            "Przetwarzanie obrazu" if media.video_codec else "Przetwarzanie audio",
+                        )
+            stderr = process.stderr.read()
+            process.wait(timeout=max(1, timeout_seconds))
         except subprocess.TimeoutExpired:
+            process.kill()
             raise MediaTranscodeError(
                 "FFmpeg przekroczył limit czasu operacji."
             ) from None
-
-        if result.returncode != 0:
+        if process.returncode != 0:
             raise MediaTranscodeError(
-                f"FFmpeg zakończył pracę błędem (kod {result.returncode})."
+                f"FFmpeg zakończył pracę błędem (kod {process.returncode})."
+                + (f" {stderr.strip()}" if stderr.strip() else "")
             )
 
     @staticmethod
@@ -141,6 +174,7 @@ class FFmpegTranscoder:
         *,
         video_codec: Literal["h264", "h265"] = "h264",
         duration_seconds: float | None = None,
+        on_progress: Callable[[int, str], None] | None = None,
     ) -> Path:
         """Konwertuje wideo do MP4/MOV z kodekiem H.264 lub H.265."""
         if media.video_codec is None:
@@ -173,7 +207,7 @@ class FFmpegTranscoder:
             output_arguments.extend(["-movflags", "+faststart"])
         output_arguments.append(str(output))
 
-        self._run(media, duration, output_arguments)
+        self._run(media, duration, output_arguments, on_progress)
         return output
 
     def extract_audio(
@@ -182,6 +216,7 @@ class FFmpegTranscoder:
         output_path: str | Path,
         *,
         duration_seconds: float | None = None,
+        on_progress: Callable[[int, str], None] | None = None,
     ) -> Path:
         """Eksportuje pierwszą ścieżkę audio do pliku MP3."""
         if media.audio_codec is None:
@@ -204,7 +239,93 @@ class FFmpegTranscoder:
                 "2",
                 str(output),
             ],
+            on_progress,
         )
+        return output
+
+    def mux_original_audio(
+        self,
+        silent_video_path: str | Path,
+        original_media_path: str | Path,
+        output_path: str | Path,
+        *,
+        duration_seconds: float,
+        on_progress: Callable[[int, str], None] | None = None,
+    ) -> Path:
+        """Łączy zamaskowane wideo ze ścieżką audio oryginalnego pliku."""
+        silent_video = Path(silent_video_path).expanduser().resolve()
+        original_media = Path(original_media_path).expanduser().resolve()
+        if not silent_video.is_file() or not original_media.is_file():
+            raise MediaTranscodeValidationError(
+                "Nie znaleziono pliku wideo lub źródłowego audio."
+            )
+        if (
+            not math.isfinite(duration_seconds)
+            or duration_seconds <= 0
+            or duration_seconds > settings.max_media_duration_seconds
+        ):
+            raise MediaTranscodeValidationError(
+                "Czas łączenia musi mieścić się w zakresie do 30 minut."
+            )
+
+        output = self._output_path(output_path, expected_suffix=".mp4")
+        if output in {silent_video, original_media}:
+            raise MediaTranscodeValidationError(
+                "Plik wynikowy nie może nadpisać źródła."
+            )
+        if on_progress:
+            on_progress(92, "Łączenie oryginalnej ścieżki audio")
+
+        arguments = [
+            settings.ffmpeg_binary,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-n",
+            "-i",
+            str(silent_video),
+            "-i",
+            str(original_media),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a?",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-t",
+            f"{duration_seconds:.6f}",
+            "-movflags",
+            "+faststart",
+            str(output),
+        ]
+        try:
+            result = subprocess.run(
+                arguments,
+                capture_output=True,
+                check=False,
+                text=True,
+                timeout=duration_seconds * 3 + 30,
+            )
+        except FileNotFoundError as error:
+            output.unlink(missing_ok=True)
+            raise MediaToolUnavailable("Nie znaleziono programu FFmpeg.") from error
+        except subprocess.TimeoutExpired:
+            output.unlink(missing_ok=True)
+            raise MediaTranscodeError(
+                "FFmpeg przekroczył limit czasu operacji."
+            ) from None
+
+        if result.returncode != 0:
+            output.unlink(missing_ok=True)
+            raise MediaTranscodeError(
+                f"FFmpeg zakończył pracę błędem (kod {result.returncode})."
+                + (f" {result.stderr.strip()}" if result.stderr.strip() else "")
+            )
+        if on_progress:
+            on_progress(98, "Zapisywanie pliku wynikowego")
         return output
 
     def extract_frames(

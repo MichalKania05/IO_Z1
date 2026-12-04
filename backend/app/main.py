@@ -19,13 +19,18 @@ from app.database import Base, engine
 from app.database import SessionLocal
 from app.models import AuditLog, UserAccount
 from app.auth.security import hash_password
-from app.services.runtime import ALL_ADMIN_SCOPES
+from app.services.runtime import (
+    ALL_ADMIN_SCOPES,
+    FFmpegMediaProcessor,
+    configure_media_processor,
+)
 from sqlalchemy import func, select
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Tworzy schemat tylko w development i uruchamia zadanie retencji."""
+    configure_media_processor(FFmpegMediaProcessor())
     if settings.environment == "development":
         Base.metadata.create_all(bind=engine)
         with SessionLocal() as session:

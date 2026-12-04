@@ -28,6 +28,7 @@ export default function ConfigPanel({ token }: ConfigPanelProps) {
   const [enabled, setEnabled] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [deletingRuleId, setDeletingRuleId] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
@@ -103,6 +104,32 @@ export default function ConfigPanel({ token }: ConfigPanelProps) {
       );
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleDelete(rule: ConfigRule) {
+    if (!window.confirm(`Czy na pewno usunąć regułę „${rule.name}”?`)) return;
+
+    setError("");
+    setMessage("");
+    setDeletingRuleId(rule.id);
+    try {
+      await api.deleteRule(token, rule.id);
+      setRules((current) => current.filter((item) => item.id !== rule.id));
+      if (rule.category === category) {
+        setName(`Reguła: ${categoryLabels[rule.category]}`);
+        setRetention(86400);
+        setEnabled(true);
+      }
+      setMessage(`Usunięto regułę „${rule.name}”.`);
+    } catch (caught) {
+      setError(
+        caught instanceof ApiError
+          ? caught.message
+          : "Nie udało się usunąć reguły.",
+      );
+    } finally {
+      setDeletingRuleId(null);
     }
   }
 
@@ -211,6 +238,15 @@ export default function ConfigPanel({ token }: ConfigPanelProps) {
                     {rule.enabled ? "Aktywna" : "Nieaktywna"}
                   </span>
                 </span>
+                <button
+                  className="button button--quiet rule-delete"
+                  type="button"
+                  disabled={deletingRuleId !== null}
+                  aria-label={`Usuń regułę ${rule.name}`}
+                  onClick={() => void handleDelete(rule)}
+                >
+                  {deletingRuleId === rule.id ? "Usuwanie…" : "Usuń"}
+                </button>
               </li>
             ))}
           </ul>

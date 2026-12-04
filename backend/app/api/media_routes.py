@@ -45,10 +45,13 @@ from app.models import (
     PseudonymizationCategory,
 )
 from app.services.runtime import (
+    clear_media_progress,
     get_consent_verifier,
+    get_media_progress,
     MediaProcessingOutcome,
     get_media_processor,
     get_reporter_registry,
+    set_media_progress,
 )
 
 logger = logging.getLogger(__name__)
@@ -89,6 +92,14 @@ class ProcessResponse(BaseModel):
     removed_words: int
     bytes_processed: int
     processing_seconds: float
+
+
+class ProcessingProgressResponse(BaseModel):
+    """Aktualny etap i procentowe wykonanie przetwarzania."""
+
+    percent: int
+    stage: str
+    status: MediaStatus
 
 
 class ReporterRegistrationResponse(BaseModel):
@@ -434,6 +445,11 @@ def process_rtsp(
         )
     except HTTPException:
         raise
+    except AIResourceUnavailable as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(error),
+        ) from error
     except Exception as error:
         session.rollback()
         logger.exception("Przetwarzanie RTSP nie powiodło się; host=%s", source.host)
@@ -524,6 +540,49 @@ def register_reporter_reference(
     return ReporterRegistrationResponse(reporter_id=reporter_id)
 
 
+@router.get("/{media_id}/progress", response_model=ProcessingProgressResponse)
+def get_processing_progress(
+    media_id: UUID,
+    session: DbSession,
+    principal: AuthenticatedPrincipal = Depends(require_scopes("media:write")),
+) -> ProcessingProgressResponse:
+    """Zwraca bieżący etap przetwarzania wysłanego medium."""
+    source = session.get(MediaFile, media_id)
+    if source is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Nie znaleziono pliku.",
+        )
+    _require_media_access(source, principal)
+    progress = get_media_progress(str(media_id))
+    if progress is not None:
+        response = ProcessingProgressResponse(
+            percent=int(progress["percent"]),
+            stage=str(progress["stage"]),
+            status=source.status,
+        )
+        if source.status == MediaStatus.COMPLETED:
+            clear_media_progress(str(media_id))
+        return response
+    if source.status == MediaStatus.COMPLETED:
+        return ProcessingProgressResponse(
+            percent=100,
+            stage="Zakończono",
+            status=source.status,
+        )
+    if source.status == MediaStatus.FAILED:
+        return ProcessingProgressResponse(
+            percent=0,
+            stage="Przetwarzanie nie powiodło się",
+            status=source.status,
+        )
+    return ProcessingProgressResponse(
+        percent=0,
+        stage="Oczekiwanie na przetwarzanie",
+        status=source.status,
+    )
+
+
 @router.post("/{media_id}/process", response_model=ProcessResponse)
 def process_uploaded_media(
     media_id: UUID,
@@ -565,11 +624,17 @@ def process_uploaded_media(
 
     source.status = MediaStatus.PROCESSING
     session.commit()
+    set_media_progress(str(media_id), 5, "Wysyłanie i weryfikowanie pliku")
     try:
         outcome = processor.process_file(
             source_path,
             media_id=str(source.id),
             config=config,
+            on_progress=lambda percent, stage: set_media_progress(
+                str(media_id),
+                percent,
+                stage,
+            ),
         )
         output = _save_outcome(
             session,
@@ -578,8 +643,10 @@ def process_uploaded_media(
             source=source,
             retention_seconds=retention,
         )
+        set_media_progress(str(media_id), 100, "Zakończono")
     except Exception as error:
         session.rollback()
+        clear_media_progress(str(media_id))
         source = session.get(MediaFile, media_id)
         if source is not None:
             source.status = MediaStatus.FAILED
@@ -595,6 +662,11 @@ def process_uploaded_media(
             session.commit()
         if isinstance(error, HTTPException):
             raise
+        if isinstance(error, AIResourceUnavailable):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(error),
+            ) from error
         logger.exception("Przetwarzanie pliku nie powiodło się; media_id=%s", media_id)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

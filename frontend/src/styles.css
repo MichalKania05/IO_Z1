@@ -328,6 +328,35 @@ p {
   border: 1px solid #c9dfef;
 }
 
+.processing-progress {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+}
+
+.processing-progress__label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: #214f72;
+  font-size: 0.82rem;
+}
+
+.processing-progress__track {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #dce7ec;
+}
+
+.processing-progress__fill {
+  height: 100%;
+  border-radius: inherit;
+  background: #167451;
+  transition: width 300ms ease;
+}
+
 .app-shell {
   min-height: 100vh;
 }
@@ -1014,6 +1043,17 @@ p {
   gap: 8px;
   color: #52686d;
   font-size: 0.68rem;
+}
+
+.rule-delete {
+  min-height: 34px;
+  padding: 6px 9px;
+  color: #8e2633;
+  font-size: 0.72rem;
+}
+
+.rule-delete:hover:not(:disabled) {
+  background: #fff0f1;
 }
 
 .status-dot,

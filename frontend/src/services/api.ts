@@ -34,6 +34,12 @@ export interface ProcessResponse {
   processing_seconds: number;
 }
 
+export interface ProcessingProgress {
+  percent: number;
+  stage: string;
+  status: string;
+}
+
 export interface ProcessingReport {
   media_file_id: string | null;
   processing_runs: number;
@@ -156,6 +162,12 @@ export const api = {
     );
   },
 
+  deleteRule(token: string, ruleId: string): Promise<void> {
+    return request<void>(`/config/rules/${encodeURIComponent(ruleId)}`, token, {
+      method: "DELETE",
+    });
+  },
+
   async uploadMedia(token: string, file: File): Promise<MediaResponse> {
     const form = new FormData();
     form.append("file", file);
@@ -174,6 +186,16 @@ export const api = {
       `/media/${encodeURIComponent(mediaId)}/process?language=${language}`,
       token,
       { method: "POST" },
+    );
+  },
+
+  getProcessingProgress(
+    token: string,
+    mediaId: string,
+  ): Promise<ProcessingProgress> {
+    return request<ProcessingProgress>(
+      `/media/${encodeURIComponent(mediaId)}/progress`,
+      token,
     );
   },
 

@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -139,3 +139,34 @@ def update_rule(
             detail="Nie można zaktualizować reguły.",
         ) from error
     return rule
+
+
+@router.delete(
+    "/{rule_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+)
+def delete_rule(
+    rule_id: UUID,
+    session: DbSession,
+    principal: AuthenticatedPrincipal = Depends(require_scopes("config:write")),
+) -> Response:
+    """Usuwa regułę i zapisuje zdarzenie audytowe."""
+    rule = session.get(ConfigRule, rule_id)
+    if rule is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Nie znaleziono reguły.",
+        )
+
+    session.delete(rule)
+    _record_change(session, principal.subject, "config_rule.deleted", rule_id)
+    try:
+        session.commit()
+    except SQLAlchemyError as error:
+        session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Nie można usunąć reguły.",
+        ) from error
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
