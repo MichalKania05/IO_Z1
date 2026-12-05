@@ -26,6 +26,13 @@ def test_local_opencv_cascade_loads_and_ignores_blank_frame() -> None:
     assert detector.detect(frame.tobytes()) == ()
 
 
+def test_opencv_cascade_is_available_for_profile_faces() -> None:
+    from app.ai.opencv_face import OpenCVHaarFaceDetector
+
+    detector = OpenCVHaarFaceDetector()
+    assert len(detector._classifiers) == 2
+
+
 class FixedFaceDetector:
     def detect(self, frame_jpeg: bytes) -> tuple[FaceBox, ...]:
         _ = frame_jpeg

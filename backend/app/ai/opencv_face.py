@@ -12,7 +12,7 @@ from app.media.reporter_id import ReporterIdentityRegistry
 
 
 class OpenCVHaarFaceDetector:
-    """Wykrywa frontalne twarze; nie wymaga pobierania modelu z sieci."""
+    """Wykrywa twarze frontalne i profilowe; nie wymaga pobierania modelu z sieci."""
 
     def __init__(self) -> None:
         try:
@@ -22,12 +22,19 @@ class OpenCVHaarFaceDetector:
                 "Wykrywanie twarzy wymaga pakietu opencv-python-headless."
             ) from error
 
-        cascade_path = (
-            cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-        )
         self._cv2 = cv2
-        self._classifier = cv2.CascadeClassifier(cascade_path)
-        if self._classifier.empty():
+        cascade_dir = cv2.data.haarcascades
+        cascade_names = (
+            "haarcascade_frontalface_default.xml",
+            "haarcascade_profileface.xml",
+        )
+        self._classifiers = tuple(
+            cv2.CascadeClassifier(cascade_dir + cascade_name)
+            for cascade_name in cascade_names
+        )
+        if not self._classifiers or any(
+            classifier.empty() for classifier in self._classifiers
+        ):
             raise AIResourceUnavailable(
                 "Nie znaleziono wbudowanego modelu twarzy OpenCV."
             )
@@ -42,22 +49,51 @@ class OpenCVHaarFaceDetector:
         if image is None:
             raise FaceDetectionError("Nie można odczytać obrazu wejściowego.")
 
-        detections = self._classifier.detectMultiScale(
-            image,
-            scaleFactor=1.1,
-            minNeighbors=5,
-            minSize=(30, 30),
-        )
-        return tuple(
-            FaceBox(
-                x1=int(x),
-                y1=int(y),
-                x2=int(x + width),
-                y2=int(y + height),
-                confidence=1.0,
+        image = self._cv2.equalizeHist(image)
+        min_dimension = max(20, min(image.shape[:2]) // 40)
+        detections: list[FaceBox] = []
+        for classifier in self._classifiers:
+            matches = classifier.detectMultiScale(
+                image,
+                scaleFactor=1.05,
+                minNeighbors=3,
+                minSize=(min_dimension, min_dimension),
             )
-            for x, y, width, height in detections
+            for x, y, width, height in matches:
+                detections.append(
+                    FaceBox(
+                        x1=max(0, int(x)),
+                        y1=max(0, int(y)),
+                        x2=min(image.shape[1], int(x + width)),
+                        y2=min(image.shape[0], int(y + height)),
+                        confidence=1.0,
+                    )
+                )
+
+        unique: list[FaceBox] = []
+        for candidate in detections:
+            if any(self._overlap(candidate, existing) >= 0.5 for existing in unique):
+                continue
+            unique.append(candidate)
+        return tuple(unique)
+
+    @staticmethod
+    def _overlap(left: FaceBox, right: FaceBox) -> float:
+        intersection_width = max(
+            0,
+            min(left.x2, right.x2) - max(left.x1, right.x1),
         )
+        intersection_height = max(
+            0,
+            min(left.y2, right.y2) - max(left.y1, right.y1),
+        )
+        intersection = intersection_width * intersection_height
+        union = (
+            (left.x2 - left.x1) * (left.y2 - left.y1)
+            + (right.x2 - right.x1) * (right.y2 - right.y1)
+            - intersection
+        )
+        return intersection / union if union > 0 else 0.0
 
 
 class _NoFaceEmbeddingExtractor:
