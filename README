@@ -9,12 +9,6 @@ Z katalogu projektu:
     .\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload
     Poczekać na komunikat "INFO:    Application startup complete."
 
-Przetwarzanie wideo:
-    Aktywna musi być wyłącznie reguła FACE. Aplikacja używa lokalnej kaskady
-    Haar z OpenCV i rozmywa wykryte twarze; detektor najlepiej działa dla
-    twarzy skierowanych przodem do kamery. OCR i anonimizacja głosu nie są
-    jeszcze obsługiwane i ich aktywne reguły spowodują błąd przetwarzania.
-
 Reguły konfiguracji można usuwać przyciskiem „Usuń” na liście; przed usunięciem
 aplikacja prosi o potwierdzenie. Można usunąć również ostatnią regułę.
 
