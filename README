@@ -1,29 +1,27 @@
-Uruchomienie:
+[!] Uruchomienie [!]
 
-Z katalogu projektu:
+1. Plik .env:
+    Należy skopiować .env.example, umieścić w głównym katalogu "Kod"
+    i ustawić wartości w odpowiednich polach.
+
+2. Należy uruchomić program Docker Desktop.
+
+3. Z katalogu projektu:
     docker compose exec db psql -U pseudonymizer -d pseudonymizer
     \password pseudonymizer
         należy dwukrotnie wkleić wartość z POSTGRES_PASSWORD z .env
     \q
+
     .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
     .\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload
-    Poczekać na komunikat "INFO:    Application startup complete."
+    Należy poczekać na komunikat "INFO:    Application startup complete."
 
-Przetwarzanie wideo:
-    Aktywna musi być wyłącznie reguła FACE. Aplikacja używa lokalnej kaskady
-    Haar z OpenCV i rozmywa wykryte twarze; detektor najlepiej działa dla
-    twarzy skierowanych przodem do kamery. OCR i anonimizacja głosu nie są
-    jeszcze obsługiwane i ich aktywne reguły spowodują błąd przetwarzania.
-
-Reguły konfiguracji można usuwać przyciskiem „Usuń” na liście; przed usunięciem
-aplikacja prosi o potwierdzenie. Można usunąć również ostatnią regułę.
-
-Z katalogu 'frontend':
+4. Z katalogu 'frontend':
     npm run dev
 
-Strona:
+5. Strona:
     http://localhost:5173
 
-Defaultowy admin do testowania (z .env):
-DEFAULT_ADMIN_USERNAME=admin
-DEFAULT_ADMIN_PASSWORD=adminadminadmin
+    Defaultowy admin do testowania (z .env):
+    DEFAULT_ADMIN_USERNAME=admin
+    DEFAULT_ADMIN_PASSWORD=adminadminadmin
