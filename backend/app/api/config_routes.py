@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.auth.dependencies import require_scopes
+from app.auth.dependencies import get_current_principal, require_scopes
 from app.auth.security import AuthenticatedPrincipal
 from app.config import MAX_RETENTION_SECONDS, MIN_RETENTION_SECONDS
 from app.database import get_db
@@ -61,7 +61,7 @@ def _record_change(session: Session, actor_id: str, action: str, rule_id: UUID) 
 @router.get("", response_model=list[ConfigRuleResponse])
 def list_rules(
     session: DbSession,
-    principal: AuthenticatedPrincipal = Depends(require_scopes("config:write")),
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> list[ConfigRule]:
     """Zwraca reguły systemu, od najnowszej."""
     return list(

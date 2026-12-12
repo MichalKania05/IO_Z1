@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError } from "../services/api";
+import { api, ApiError, saveBlob } from "../services/api";
 import type { MediaResponse, ProcessingReport } from "../services/api";
 
 interface StatsViewProps {
@@ -45,6 +45,8 @@ export default function StatsView({ token, selectedMedia }: StatsViewProps) {
   const [mediaError, setMediaError] = useState("");
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [scope, setScope] = useState<"global" | "media">("global");
+  const isMedia = scope === "media" && selectedMedia !== null;
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -85,42 +87,33 @@ export default function StatsView({ token, selectedMedia }: StatsViewProps) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+  useEffect(() => { if (selectedMedia) setScope("media"); }, [selectedMedia]);
 
   async function exportCsv() {
     setExporting(true);
     try {
-      const blob = await api.downloadGlobalCsv(token);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = "raport-globalny.csv";
-      document.body.append(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
+      const blob = await api.downloadCsv(token, isMedia ? selectedMedia.id : undefined);
+      saveBlob(blob, isMedia ? "raport-pliku.csv" : "raport-globalny.csv");
     } catch (caught) {
       const message =
         caught instanceof ApiError
           ? caught.message
           : "Nie udało się wyeksportować raportu.";
-      if (selectedMedia) setMediaError(message);
+      if (isMedia) setMediaError(message);
       else setGlobalError(message);
     } finally {
       setExporting(false);
     }
   }
 
-  const currentReport = selectedMedia ? mediaReport : globalReport;
-  const currentError = selectedMedia ? mediaError : globalError;
-  const reportName = selectedMedia
-    ? selectedMedia.original_filename
-    : "Cały system";
+  const currentReport = isMedia ? mediaReport : globalReport;
+  const currentError = isMedia ? mediaError : globalError;
+  const reportName = isMedia ? selectedMedia.original_filename : "Raport globalny";
 
   return (
     <section className="panel stats-panel" id="statystyki" aria-labelledby="stats-title">
       <div className="panel-heading">
         <div>
-          <p className="eyebrow">PODSUMOWANIE OPERACYJNE</p>
           <h2 id="stats-title">Statystyki</h2>
         </div>
         <div className="heading-actions">
@@ -143,22 +136,13 @@ export default function StatsView({ token, selectedMedia }: StatsViewProps) {
         </div>
       </div>
 
-      <div className="stats-scope" role="status" aria-live="polite">
-        <span className="scope-dot" aria-hidden="true" />
-        {selectedMedia
-          ? `Wybrany materiał: ${selectedMedia.original_filename}`
-          : "Widok globalny"}
+      <div className="segmented-control" role="group" aria-label="Zakres raportu">
+        <button type="button" aria-pressed={!isMedia} className={!isMedia ? "is-selected" : ""}
+          onClick={() => setScope("global")}>Globalnie</button>
+        <button type="button" aria-pressed={isMedia} className={isMedia ? "is-selected" : ""}
+          disabled={!selectedMedia} onClick={() => setScope("media")}>Wybrany plik</button>
       </div>
-
-      {currentError && (
-        <div className="notice notice--error" role="alert">
-          {currentError}
-          <p>
-            Dostęp globalny może wymagać uprawnienia administratora; metryki
-            pojedynczego pliku wymagają uprawnienia do odczytu statystyk.
-          </p>
-        </div>
-      )}
+      {currentError && <p className="notice notice--error" role="alert">{currentError}</p>}
 
       {currentReport ? (
         <>
@@ -170,21 +154,21 @@ export default function StatsView({ token, selectedMedia }: StatsViewProps) {
           </div>
           <dl className="stats-grid">
             <StatCard
-              label="Zmodyfikowane słowa"
+              label="Wyciszone słowa"
               value={currentReport.removed_words.toLocaleString("pl-PL")}
-              detail="Łączna liczba słów zmienionych w przetwarzaniu"
+              detail="Słowa dopasowane do wskazanych fraz"
               accent="lavender"
             />
             <StatCard
               label="Czas przetwarzania"
               value={formatDuration(currentReport.processing_seconds)}
-              detail={`${currentReport.processing_runs.toLocaleString("pl-PL")} przebiegów`}
+              detail={`${formatDuration(currentReport.media_duration_seconds)} materiału • ${currentReport.processing_ratio.toFixed(2)}×`}
               accent="mint"
             />
             <StatCard
-              label="Przetworzone dane"
+              label="Wolumen wejściowy"
               value={formatBytes(currentReport.bytes_processed)}
-              detail="Suma rozmiaru przetworzonych materiałów"
+              detail={`${formatBytes(currentReport.output_bytes)} na wyjściu`}
               accent="peach"
             />
             <StatCard
@@ -194,6 +178,23 @@ export default function StatsView({ token, selectedMedia }: StatsViewProps) {
               accent="blue"
             />
           </dl>
+          <div className="report-metadata">
+            <span>Wygenerowano {formatDate(currentReport.generated_at)}</span>
+            <span>Operator <code>{currentReport.operator_id}</code></span>
+          </div>
+          <table className="detection-table">
+            <caption>Detekcja i rozpoznawanie</caption>
+            <thead><tr><th scope="col">Kategoria</th><th scope="col">Licznik</th><th scope="col">Cel DIW</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Twarze</th><td>{currentReport.faces}</td><td>Recall ≥ 97%</td></tr>
+              <tr><th scope="row">Tablice</th><td>{currentReport.plates}</td><td>Recall ≥ 95%</td></tr>
+              <tr><th scope="row">Napisy</th><td>{currentReport.text}</td><td>Recall ≥ 95%</td></tr>
+              <tr><th scope="row">Słowa w transkrypcji</th><td>{currentReport.asr_words}</td><td>WER ≤ 10%</td></tr>
+            </tbody>
+          </table>
+          <p className="field-hint">Recall i WER mierzy się na materiale z ręcznymi oznaczeniami.</p>
+          {currentReport.rtsp_delay_ms !== null &&
+            <p>Maksymalny czas przekazania fragmentu RTSP <strong>{formatDuration(currentReport.rtsp_delay_ms / 1000)}</strong></p>}
         </>
       ) : (
         <div className="stats-empty">
@@ -223,8 +224,7 @@ function StatCard({ label, value, detail, accent }: StatCardProps) {
   return (
     <div className={`stat-card stat-card--${accent}`}>
       <dt>{label}</dt>
-      <dd>{value}</dd>
-      <span>{detail}</span>
+      <dd>{value}<small>{detail}</small></dd>
     </div>
   );
 }

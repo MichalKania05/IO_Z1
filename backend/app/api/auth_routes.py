@@ -1,6 +1,12 @@
 """Endpointy bootstrapu konta, logowania i administracji użytkownikami."""
 
+import base64
 import hmac
+from io import BytesIO
+
+import pyotp
+import qrcode
+from qrcode.image.svg import SvgPathImage
 from typing import Annotated
 from uuid import UUID, uuid4
 
@@ -13,10 +19,11 @@ from sqlalchemy.orm import Session
 from app.auth.dependencies import require_scopes
 from app.auth.security import (
     AuthenticatedPrincipal,
-    AuthenticationError,
-    authenticate_and_create_access_token,
+    create_access_token,
     hash_password,
+    verify_password,
 )
+from app.auth.totp import consume_totp, provision_totp, seal_totp
 from app.config import settings
 from app.database import get_db
 from app.models import AuditLog, BootstrapState, UserAccount
@@ -30,7 +37,8 @@ class LoginRequest(BaseModel):
     """Dane logowania."""
 
     username: str = Field(min_length=1, max_length=255)
-    password: SecretStr
+    password: SecretStr = Field(min_length=1, max_length=1024)
+    totp_code: str = Field(default="", max_length=6)
 
 
 class TokenResponse(BaseModel):
@@ -58,6 +66,8 @@ class UserCreatedResponse(BaseModel):
     user_id: UUID
     username: str
     scopes: list[str]
+    totp_secret: str
+    totp_qr: str
 
 
 def _audit_auth_event(session: Session, action: str, user_id: UUID) -> None:
@@ -98,10 +108,14 @@ def _create_user(
         )
 
     user_id = uuid4()
+    secret = pyotp.random_base32()
+    qr = BytesIO()
+    qrcode.make(provision_totp(secret, normalized_username), image_factory=SvgPathImage).save(qr)
     user = UserAccount(
         id=user_id,
         username=normalized_username,
         password_hash=hash_password(password),
+        totp_secret_ciphertext=seal_totp(secret, user_id),
         scopes=normalized_scopes,
     )
     session.add(user)
@@ -124,6 +138,8 @@ def _create_user(
         user_id=user_id,
         username=normalized_username,
         scopes=normalized_scopes,
+        totp_secret=secret,
+        totp_qr=base64.b64encode(qr.getvalue()).decode("ascii"),
     )
 
 
@@ -187,7 +203,7 @@ def bootstrap_first_admin(
 
 @router.post("/login", response_model=TokenResponse)
 def login(request: LoginRequest, session: DbSession) -> TokenResponse:
-    """Weryfikuje hasło i wystawia token sesji."""
+    """Weryfikuje hasło i kod TOTP przed wystawieniem tokenu."""
     username = request.username.strip().casefold()
     user = session.scalar(
         select(UserAccount).where(UserAccount.username == username)
@@ -197,19 +213,14 @@ def login(request: LoginRequest, session: DbSession) -> TokenResponse:
         detail="Nieprawidłowe dane uwierzytelniające.",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    if user is None or not user.enabled:
+    if (
+        user is None or not user.enabled
+        or not verify_password(request.password.get_secret_value(), user.password_hash)
+        or not consume_totp(session, user.id, user.totp_secret_ciphertext, request.totp_code)
+    ):
         raise generic_error
 
-    try:
-        token = authenticate_and_create_access_token(
-            user_id=str(user.id),
-            password=request.password.get_secret_value(),
-            password_hash=user.password_hash,
-            scopes=user.scopes,
-        )
-    except AuthenticationError:
-        raise generic_error from None
-
+    token = create_access_token(user_id=str(user.id), scopes=user.scopes)
     _audit_auth_event(session, "auth.login_succeeded", user.id)
     try:
         session.commit()

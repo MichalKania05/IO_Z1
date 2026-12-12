@@ -39,17 +39,19 @@ def _owner_filter(principal: AuthenticatedPrincipal) -> UUID | None:
 def global_report(
     session: DbSession,
     output_format: Literal["json", "csv"] = Query(default="json", alias="format"),
-    principal: AuthenticatedPrincipal = Depends(require_scopes("stats:read:any")),
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> dict[str, int | float | str | None] | Response:
     """Zwraca agregat globalny; format CSV zawiera pojedynczy wiersz."""
-    report = get_global_report(session)
+    if not any(principal.has_scope(scope) for scope in ("stats:read:own", "stats:read:any")):
+        raise HTTPException(status_code=403, detail="Brak uprawnień do statystyk.")
+    report = get_global_report(session, owner_id=_owner_filter(principal))
     if output_format == "csv":
         return Response(
-            content=export_reports_csv([report]),
+            content=export_reports_csv([report], principal.subject),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="raport-globalny.csv"'},
         )
-    return report.to_dict()
+    return report.to_dict(principal.subject)
 
 
 @router.get("/media/{media_file_id}", response_model=None)
@@ -84,11 +86,11 @@ def media_report(
     )
     if output_format == "csv":
         return Response(
-            content=export_reports_csv([report]),
+            content=export_reports_csv([report], principal.subject),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="raport-pliku.csv"'},
         )
-    return report.to_dict()
+    return report.to_dict(principal.subject)
 
 
 @router.get("", response_model=None)
@@ -101,8 +103,8 @@ def reports_export(
     reports = get_all_reports(session)
     if output_format == "csv":
         return Response(
-            content=export_reports_csv(reports),
+            content=export_reports_csv(reports, principal.subject),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="raporty.csv"'},
         )
-    return [report.to_dict() for report in reports]
+    return [report.to_dict(principal.subject) for report in reports]

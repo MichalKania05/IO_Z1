@@ -53,6 +53,7 @@ def get_current_principal(
         or not isinstance(scope_claim, str)
         or not isinstance(token_id, str)
         or not token_id
+        or claims.get("amr") != ["pwd", "otp"]
     ):
         raise unauthorized
 

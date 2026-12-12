@@ -1,134 +1,156 @@
-"""Rejestry implementacji AI i przetwarzania mediów konfigurowane przez aplikację."""
+"""Stan bieżących zadań oraz przetwarzanie plików i RTSP."""
 
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Protocol
 import time
+from collections import Counter, deque
 from collections.abc import Callable
-import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from shutil import rmtree
+from threading import Lock
+from typing import Protocol
 
+import cv2
+
+from app.ai.audio import AudioOutput, process_audio
 from app.ai.face_tracker import AIResourceUnavailable
 from app.ai.pipeline import ProcessingConfig
-from app.media.loader import load_file, load_rtsp
-from app.media.transcoder import FFmpegTranscoder
+from app.ai.vision import VisualRun
+from app.config import settings
+from app.media.live import RtspPublisher, capture_segments, join_segments
+from app.media.loader import (
+    MediaInfo,
+    MediaValidationError,
+    load_file,
+    validate_rtsp_url,
+)
 from app.media.reporter_id import ReporterIdentityRegistry
+from app.media.transcoder import MediaTranscodeError, run_ffmpeg
+from app.media.video import masked_video
 from app.models import PseudonymizationCategory
+
+Category = PseudonymizationCategory
+Progress = Callable[[int, str], None]
+Preview = Callable[[bytes], None]
 
 
 @dataclass(frozen=True)
 class MediaProcessingOutcome:
-    """Plik wyjściowy i metryki zwrócone przez implementację potoku."""
-
     output_path: Path
     bytes_processed: int
     removed_words: int
     processing_seconds: float
-    reversible_manifest: list[dict[str, str]]
-
-
-class MediaProcessor(Protocol):
-    """Interfejs integracji konkretnego transkodera i adapterów AI."""
-
-    def process_file(
-        self,
-        source_path: Path,
-        *,
-        media_id: str,
-        config: ProcessingConfig,
-        on_progress: Callable[[int, str], None] | None = None,
-    ) -> MediaProcessingOutcome:
-        """Pseudonimizuje plik i zapisuje wynik w katalogu magazynu mediów."""
-
-    def process_rtsp(
-        self,
-        source_url: str,
-        *,
-        config: ProcessingConfig,
-        max_duration_seconds: int,
-        on_progress: Callable[[int, str], None] | None = None,
-    ) -> MediaProcessingOutcome:
-        """Przetwarza do 30 minut zweryfikowanego strumienia RTSP."""
+    duration_seconds: float
+    counts: dict[str, int] = field(default_factory=dict)
+    original_path: Path | None = None
 
 
 class ConsentVerifier(Protocol):
-    """Weryfikuje zapis zgody w zaufanym, niezależnym źródle."""
-
     def verify_reporter_consent(
-        self,
-        consent_record_id: str,
-        *,
-        reporter_id: str,
-        requested_by: str,
-    ) -> bool:
-        """Potwierdza zakres i aktualność zgody na wzorzec twarzy reportera."""
+        self, consent_record_id: str, *, reporter_id: str, requested_by: str
+    ) -> bool: ...
 
 
-_media_processor: MediaProcessor | None = None
+_media_processor = None
 _reporter_registry: ReporterIdentityRegistry | None = None
 _consent_verifier: ConsentVerifier | None = None
 _media_progress: dict[str, dict[str, int | str]] = {}
+_live_previews: dict[tuple[str, str], bytes | None] = {}
+_live_lock = Lock()
 
 
-def set_media_progress(
-    media_id: str,
-    percent: int,
-    stage: str,
-) -> None:
-    """Aktualizuje chwilowy postęp przetwarzania medium."""
-    _media_progress[media_id] = {
-        "percent": max(0, min(100, percent)),
-        "stage": stage,
-    }
+def set_media_progress(media_id: str, percent: int, stage: str) -> None:
+    _media_progress[media_id] = {"percent": max(0, min(100, percent)), "stage": stage}
 
 
 def get_media_progress(media_id: str) -> dict[str, int | str] | None:
-    """Zwraca pamięciowy postęp procesu dla jednego pliku."""
     return _media_progress.get(media_id)
 
 
 def clear_media_progress(media_id: str) -> None:
-    """Usuwa wpis postępu po zakończeniu lub błędzie procesu."""
     _media_progress.pop(media_id, None)
 
 
-def configure_media_processor(processor: MediaProcessor) -> None:
-    """Rejestruje implementację potoku dostarczoną przez wdrożenie."""
+def start_live_preview(owner: str, job_id: str) -> bool:
+    with _live_lock:
+        if any(
+            active_owner == owner or active_job == job_id
+            for active_owner, active_job in _live_previews
+        ):
+            return False
+        _live_previews[owner, job_id] = None
+        return True
+
+
+def set_live_preview(owner: str, job_id: str, image: bytes) -> None:
+    with _live_lock:
+        if (owner, job_id) in _live_previews:
+            _live_previews[owner, job_id] = image
+
+
+def get_live_preview(owner: str, job_id: str) -> bytes | None:
+    with _live_lock:
+        return _live_previews.get((owner, job_id))
+
+
+def clear_live_preview(owner: str, job_id: str) -> None:
+    with _live_lock:
+        _live_previews.pop((owner, job_id), None)
+
+
+def configure_media_processor(processor: "FFmpegMediaProcessor") -> None:
     global _media_processor
     _media_processor = processor
 
 
-def get_media_processor() -> MediaProcessor | None:
-    """Zwraca aktualnie skonfigurowany procesor lub None."""
+def get_media_processor() -> "FFmpegMediaProcessor | None":
     return _media_processor
 
 
 def configure_reporter_registry(registry: ReporterIdentityRegistry) -> None:
-    """Rejestruje magazyn wzorców reportera dla bieżącego procesu."""
     global _reporter_registry
     _reporter_registry = registry
 
 
 def get_reporter_registry() -> ReporterIdentityRegistry | None:
-    """Zwraca rejestr reportera skonfigurowany przez wdrożenie."""
     return _reporter_registry
 
 
-def configure_consent_verifier(verifier: ConsentVerifier) -> None:
-    """Rejestruje weryfikator zgód używany przy danych biometrycznych."""
+def configure_consent_verifier(verifier: ConsentVerifier | None) -> None:
     global _consent_verifier
     _consent_verifier = verifier
 
 
 def get_consent_verifier() -> ConsentVerifier | None:
-    """Zwraca zaufany weryfikator zgód lub None."""
     return _consent_verifier
 
 
 class FFmpegMediaProcessor:
-    """Przetwarza wideo lokalnym detektorem twarzy i transkoduje przez FFmpeg."""
+    """Analiza mediów i zapis wyniku w prywatnym katalogu roboczym."""
 
     def __init__(self) -> None:
-        self._transcoder = FFmpegTranscoder()
+        cv2.setNumThreads(settings.inference_threads)
+
+    @staticmethod
+    def _check_categories(info: MediaInfo, config: ProcessingConfig) -> None:
+        image = info.video_codec and config.enabled_categories & {
+            Category.FACE,
+            Category.TXT,
+        }
+        voice = info.audio_codec and Category.VOICE in config.enabled_categories
+        if not image and not voice:
+            raise MediaValidationError(
+                "Wybierz kategorie pasujące do ścieżek materiału."
+            )
+
+    @staticmethod
+    def _visual(config: ProcessingConfig) -> VisualRun:
+        return VisualRun(
+            config.enabled_categories,
+            get_reporter_registry(),
+            config.reporter_id,
+            config.language,
+        )
 
     def process_file(
         self,
@@ -136,194 +158,160 @@ class FFmpegMediaProcessor:
         *,
         media_id: str,
         config: ProcessingConfig,
-        on_progress: Callable[[int, str], None] | None = None,
+        working_dir: Path,
+        on_progress: Progress | None = None,
     ) -> MediaProcessingOutcome:
-        started = time.perf_counter()
-        if not media_id.strip():
-            raise ValueError("Media ID nie może być pusty.")
-        if config.enabled_categories != frozenset({PseudonymizationCategory.FACE}):
-            raise AIResourceUnavailable(
-                "Obecnie obsługiwana jest wyłącznie kategoria twarzy. "
-                "Wyłącz reguły tekstu i głosu."
-            )
-
-        from app.config import settings
-
-        media = load_file(source_path)
-        if media.video_codec is None:
-            raise AIResourceUnavailable(
-                "Maskowanie twarzy wymaga pliku wideo z obrazem."
-            )
-        root = settings.media_storage_root.resolve()
-        root.mkdir(parents=True, exist_ok=True)
-        output = root / f"processed-{media_id}.mp4"
-        output.unlink(missing_ok=True)
-        try:
-            manifest = self._pseudonymize_video(
-                source_path,
-                output,
-                media_id=media_id,
-                duration_seconds=media.duration_seconds,
-                on_progress=on_progress,
-            )
-        except Exception:
-            output.unlink(missing_ok=True)
-            raise
-
-        return MediaProcessingOutcome(
-            output_path=output,
-            bytes_processed=source_path.stat().st_size,
-            removed_words=0,
-            processing_seconds=time.perf_counter() - started,
-            reversible_manifest=manifest,
+        started = time.monotonic()
+        info = load_file(source_path)
+        self._check_categories(info, config)
+        visual = (
+            self._visual(config)
+            if info.video_codec
+            and config.enabled_categories & {Category.FACE, Category.TXT}
+            else None
         )
-
-    def _pseudonymize_video(
-        self,
-        source_path: Path,
-        output_path: Path,
-        *,
-        media_id: str,
-        duration_seconds: float | None,
-        on_progress: Callable[[int, str], None] | None,
-    ) -> list[dict[str, str]]:
-        try:
-            import cv2
-            import numpy as np
-        except ImportError as error:
-            raise AIResourceUnavailable(
-                "Wykrywanie twarzy wymaga pakietu opencv-python-headless."
-            ) from error
-
-        from app.ai.opencv_face import create_face_tracker
-        from app.config import settings
-
-        root = settings.media_storage_root.resolve()
-        manifest: list[dict[str, str]] = []
-        with tempfile.TemporaryDirectory(
-            prefix=f".work-{media_id}-",
-            dir=root,
-        ) as working_directory:
-            silent_video = Path(working_directory) / "masked.mp4"
-            capture = cv2.VideoCapture(str(source_path))
-            if not capture.isOpened():
-                capture.release()
-                raise AIResourceUnavailable(
-                    "OpenCV nie może odczytać pliku wideo."
-                )
-
-            frame_rate = capture.get(cv2.CAP_PROP_FPS)
-            total_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
-            if not np.isfinite(frame_rate) or frame_rate <= 0 or total_frames <= 0:
-                capture.release()
-                raise AIResourceUnavailable(
-                    "Nie można ustalić liczby klatek ani liczby klatek na sekundę."
-                )
-
-            width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
-            height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
-            writer = cv2.VideoWriter(
-                str(silent_video),
-                cv2.VideoWriter_fourcc(*"mp4v"),
-                frame_rate,
-                (width, height),
-            )
-            if not writer.isOpened():
-                capture.release()
-                writer.release()
-                raise AIResourceUnavailable(
-                    "OpenCV nie może utworzyć tymczasowego pliku wideo."
-                )
-
-            tracker = create_face_tracker()
-            frame_index = 0
-            try:
-                while True:
-                    success, frame = capture.read()
-                    if not success:
-                        break
-                    encoded_success, encoded_frame = cv2.imencode(".jpg", frame)
-                    if not encoded_success:
-                        raise AIResourceUnavailable(
-                            "Nie można zakodować klatki do wykrywania twarzy."
-                        )
-
-                    result = tracker.process_frame(
-                        encoded_frame.tobytes(),
-                        frame_index,
-                        media_id=media_id,
-                    )
-                    decoded_frame = cv2.imdecode(
-                        np.frombuffer(
-                            result.pseudonymized_jpeg,
-                            dtype=np.uint8,
-                        ),
-                        cv2.IMREAD_COLOR,
-                    )
-                    if decoded_frame is None:
-                        raise AIResourceUnavailable(
-                            "Nie można odczytać zamaskowanej klatki."
-                        )
-                    writer.write(decoded_frame)
-                    for region in result.reversible_regions:
-                        manifest.append(
-                            {
-                                "category": "FACE",
-                                "ciphertext": region.ciphertext,
-                                "associated_data": (
-                                    f"face:{media_id}:{region.frame_index}:"
-                                    f"{region.track_id}"
-                                ),
-                            }
-                        )
-                    if len(manifest) > 10_000:
-                        raise AIResourceUnavailable(
-                            "Wynik zawiera zbyt wiele odwracalnych regionów twarzy."
-                        )
-
-                    frame_index += 1
-                    if on_progress and frame_index % 5 == 0:
-                        percent = 15 + int(
-                            min(1.0, frame_index / total_frames) * 70
-                        )
-                        on_progress(percent, "Wykrywanie i maskowanie twarzy")
-            finally:
-                capture.release()
-                writer.release()
-
-            if frame_index == 0:
-                raise AIResourceUnavailable("Nie udało się odczytać klatek wideo.")
-
-            duration = duration_seconds or frame_index / frame_rate
-            return self._finish_video(
-                silent_video,
-                source_path,
-                output_path,
-                duration_seconds=duration,
-                manifest=manifest,
-                on_progress=on_progress,
-            )
-
-    def _finish_video(
-        self,
-        silent_video: Path,
-        source_path: Path,
-        output_path: Path,
-        *,
-        duration_seconds: float,
-        manifest: list[dict[str, str]],
-        on_progress: Callable[[int, str], None] | None,
-    ) -> list[dict[str, str]]:
-        self._transcoder.mux_original_audio(
-            silent_video,
+        output = working_dir / ("result.mp4" if info.video_codec else "result.mp3")
+        audio = self._render(
             source_path,
-            output_path,
-            duration_seconds=duration_seconds,
+            info,
+            output,
+            working_dir,
+            config,
+            visual,
             on_progress=on_progress,
         )
+        counts = Counter(visual.counts if visual else {})
+        self._count_audio(counts, audio)
+        return MediaProcessingOutcome(
+            output,
+            source_path.stat().st_size,
+            audio.removed_words if audio else 0,
+            time.monotonic() - started,
+            info.duration_seconds or 0,
+            dict(counts),
+        )
+
+    @staticmethod
+    def _count_audio(counts: Counter[str], audio: AudioOutput | None) -> None:
+        if audio:
+            counts["asr_words"] += audio.recognized_words
+            counts["reporter_audio_ms"] += audio.reporter_milliseconds
+
+    def _render(
+        self,
+        source: Path,
+        info: MediaInfo,
+        output: Path,
+        work: Path,
+        config: ProcessingConfig,
+        visual: VisualRun | None,
+        *,
+        on_progress: Progress | None = None,
+        on_preview: Preview | None = None,
+        live: bool = False,
+        time_offset: float = 0,
+    ) -> AudioOutput | None:
+        duration = info.duration_seconds or 0.01
+        video = work / "masked.mp4" if visual else source
+        use_voice = info.audio_codec and Category.VOICE in config.enabled_categories
+
+        def render_speech() -> AudioOutput | None:
+            if not use_voice:
+                return None
+            if on_progress:
+                on_progress(85, "Rozpoznawanie mowy i modyfikacja głosu")
+            registry = get_reporter_registry()
+            refs = (
+                registry.voice_references(config.reporter_id)
+                if registry and config.reporter_id
+                else ()
+            )
+            return process_audio(
+                source,
+                work,
+                language=config.language,
+                removed_terms=config.removed_voice_terms,
+                voice_references=refs,
+                duration=duration,
+            )
+
+        def render_image() -> None:
+            if visual:
+                masked_video(
+                    source,
+                    video,
+                    visual,
+                    duration,
+                    on_progress,
+                    on_preview,
+                    live=live,
+                    time_offset=time_offset,
+                )
+
+        if live and visual and use_voice:
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                speech = worker.submit(render_speech)
+                render_image()
+                audio = speech.result()
+        else:
+            render_image()
+            audio = render_speech()
         if on_progress:
-            on_progress(100, "Zakończono")
-        return manifest
+            on_progress(93, "Zapisywanie wyniku")
+        self._encode(video, source, output, info, audio, visual is not None)
+        return audio
+
+    @staticmethod
+    def _encode(
+        video: Path,
+        source: Path,
+        output: Path,
+        info: MediaInfo,
+        audio: AudioOutput | None,
+        masked: bool,
+    ) -> None:
+        pcm = (
+            ["-f", "s16le", "-ar", "48000", "-ac", "2", "-i", str(audio.path)]
+            if audio
+            else []
+        )
+        if info.video_codec:
+            args = ["-i", str(video)]
+            audio_source = 0
+            if audio:
+                args.extend(pcm)
+                audio_source = 1
+            elif masked and info.audio_codec:
+                args.extend(["-i", str(source)])
+                audio_source = 1
+            args.extend(
+                [
+                    "-map",
+                    "0:V:0",
+                    "-map",
+                    f"{audio_source}:a:0?",
+                    "-c:a",
+                    "aac",
+                    "-movflags",
+                    "+faststart",
+                ]
+            )
+            if masked or info.video_codec == "h264":
+                args.extend(["-c:v", "copy"])
+            else:
+                args.extend(
+                    ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"]
+                )
+        else:
+            if not audio:
+                raise MediaValidationError("Dla MP3 wybierz modyfikację głosu.")
+            args = [*pcm, "-map", "0:a:0", "-c:a", "libmp3lame", "-q:a", "3"]
+        args.extend(["-map_metadata", "-1", "-map_chapters", "-1", str(output)])
+        run_ffmpeg(
+            args,
+            timeout=max(30, (info.duration_seconds or 1) * 3),
+            stage="zapis wyniku",
+        )
 
     def process_rtsp(
         self,
@@ -331,43 +319,103 @@ class FFmpegMediaProcessor:
         *,
         config: ProcessingConfig,
         max_duration_seconds: int,
-        on_progress: Callable[[int, str], None] | None = None,
+        working_dir: Path,
+        job_id: str,
+        on_preview: Preview | None = None,
     ) -> MediaProcessingOutcome:
-        started = time.perf_counter()
-        if config.enabled_categories != frozenset({PseudonymizationCategory.FACE}):
-            raise AIResourceUnavailable(
-                "Obecnie obsługiwana jest wyłącznie kategoria twarzy. "
-                "Wyłącz reguły tekstu i głosu."
-            )
-
-        from app.config import settings
-
-        media = load_rtsp(source_url)
-        root = settings.media_storage_root.resolve()
-        root.mkdir(parents=True, exist_ok=True)
-        temporary = root / f".rtsp-source-{time.time_ns()}.mp4"
+        started = time.monotonic()
+        source = validate_rtsp_url(source_url)
+        visual = self._visual(config)
+        publisher = (
+            RtspPublisher(settings.rtsp_output_url.get_secret_value(), job_id)
+            if settings.rtsp_output_url
+            else None
+        )
+        relay = ThreadPoolExecutor(max_workers=1) if publisher else None
+        publications = deque()
+        inputs, outputs = [], []
+        counts: Counter[str] = Counter()
+        removed, duration = 0, 0.0
+        capture_started = time.monotonic()
+        segments = capture_segments(source, working_dir, max_duration_seconds)
         try:
-            self._transcoder.transcode(
-                media,
-                temporary,
-                duration_seconds=min(max_duration_seconds, 1800),
-                on_progress=on_progress,
-            )
-            outcome = self.process_file(
-                temporary,
-                media_id=f"rtsp-{time.time_ns()}",
-                config=config,
-                on_progress=on_progress,
-            )
-            return MediaProcessingOutcome(
-                output_path=outcome.output_path,
-                bytes_processed=temporary.stat().st_size,
-                removed_words=0,
-                processing_seconds=time.perf_counter() - started,
-                reversible_manifest=outcome.reversible_manifest,
-            )
+            for index, (clip_path, begin, end) in enumerate(segments):
+                try:
+                    info = load_file(clip_path)
+                except MediaValidationError:
+                    if end - begin < 0.1:
+                        continue
+                    raise
+                if not inputs:
+                    self._check_categories(info, config)
+                path = working_dir / f"masked-{index:04d}.mp4"
+                work = working_dir / f"work-{index:04d}"
+                work.mkdir(mode=0o700)
+                audio = self._render(
+                    clip_path,
+                    info,
+                    path,
+                    work,
+                    config,
+                    visual,
+                    on_preview=on_preview,
+                    live=True,
+                    time_offset=begin,
+                )
+                age = time.monotonic() - capture_started - begin
+                if age > 15:
+                    raise MediaTranscodeError(
+                        "Przetwarzanie RTSP przekroczyło budżet 15 sekund."
+                    )
+                if relay and publisher:
+                    publications.append(
+                        relay.submit(
+                            publisher.send,
+                            path,
+                            capture_started=capture_started,
+                            fragment_start=begin,
+                        )
+                    )
+                    while publications and publications[0].done():
+                        counts["rtsp_delay_ms"] = max(
+                            counts["rtsp_delay_ms"], publications.popleft().result()
+                        )
+                else:
+                    counts["rtsp_delay_ms"] = max(
+                        counts["rtsp_delay_ms"], round(age * 1000)
+                    )
+                self._count_audio(counts, audio)
+                removed += audio.removed_words if audio else 0
+                inputs.append(clip_path)
+                outputs.append(path)
+                duration = end
+                rmtree(work)
+            for publication in publications:
+                counts["rtsp_delay_ms"] = max(
+                    counts["rtsp_delay_ms"], publication.result()
+                )
         finally:
-            temporary.unlink(missing_ok=True)
+            segments.close()
+            if relay:
+                relay.shutdown(cancel_futures=True)
+            if publisher:
+                publisher.close()
+
+        if not outputs:
+            raise AIResourceUnavailable("Brak przetworzonych klatek RTSP.")
+        counts.update(visual.counts)
+        original, result = working_dir / "recorded.mp4", working_dir / "result.mp4"
+        join_segments(inputs, original, duration)
+        join_segments(outputs, result, duration)
+        return MediaProcessingOutcome(
+            result,
+            original.stat().st_size,
+            removed,
+            time.monotonic() - started,
+            duration,
+            dict(counts),
+            original,
+        )
 
 
 ALL_ADMIN_SCOPES = frozenset(

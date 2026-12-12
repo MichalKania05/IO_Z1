@@ -1165,7 +1165,11 @@ p {
   overflow-wrap: anywhere;
 }
 
-.stat-card > span {
+.stat-card small {
+  display: block;
+  margin-top: 5px;
+  letter-spacing: normal;
+  font-weight: 500;
   color: #5e7077;
   font-size: 0.65rem;
   line-height: 1.4;
@@ -1374,4 +1378,26 @@ p {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
   }
+}
+
+.totp-enrollment { display: grid; gap: 8px; justify-items: start; }
+.totp-enrollment img { background: #fff; }
+.totp-enrollment code, .report-metadata code { overflow-wrap: anywhere; }
+.mask-options { min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid #a8b7bd; border-radius: 12px; }
+.mask-options legend { padding-inline: 4px; font-weight: 700; }
+.mask-option { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.mask-option input { width: 18px; height: 18px; accent-color: var(--teal); flex: none; }
+.media-option-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; }
+.media-result-actions { justify-content: flex-start; flex-wrap: wrap; margin-block: 14px; }
+.media-result-actions a { text-decoration: none; }
+.preview-frame img { display: block; width: 100%; max-height: 420px; object-fit: contain; }
+.media-errors { white-space: pre-line; overflow-wrap: anywhere; }
+.processing-progress progress { width: 100%; accent-color: var(--teal); }
+.report-metadata { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--muted); font-size: 0.8rem; }
+.detection-table { width: 100%; border-collapse: collapse; margin-top: 16px; text-align: left; }
+.detection-table caption { padding: 8px 0; text-align: left; font-weight: 700; }
+.detection-table th, .detection-table td { padding: 8px 5px; border-bottom: 1px solid var(--line); font-size: 0.84rem; }
+@media (max-width: 560px) {
+  .sidebar nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: visible; }
+  .nav-link { min-width: 0; white-space: normal; }
 }

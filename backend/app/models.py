@@ -190,3 +190,26 @@ class ProcessingMetric(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, index=True
     )
+
+
+class TotpUse(Base):
+    """Ostatni wykorzystany przedział TOTP."""
+
+    __tablename__ = "totp_uses"
+
+    user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    counter: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class ProcessingDetail(Base):
+    """Metryki i odwołanie do zaszyfrowanego oryginału."""
+
+    __tablename__ = "processing_details"
+
+    media_file_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    original_storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    original_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    output_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    duration_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    counts: Mapped[dict[str, int]] = mapped_column(JSON, nullable=False)

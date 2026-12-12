@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from apscheduler.schedulers.background import BackgroundScheduler
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -16,7 +16,7 @@ from app.config import (
     settings,
 )
 from app.database import SessionLocal
-from app.models import AuditLog, MediaFile, ProcessingMetric
+from app.models import AuditLog, MediaFile, MediaStatus, ProcessingDetail, ProcessingMetric
 
 logger = logging.getLogger(__name__)
 _scheduler: BackgroundScheduler | None = None
@@ -47,12 +47,11 @@ def _resolve_storage_path(storage_root: Path, storage_key: str) -> Path:
     return resolved
 
 
-def _is_expired(media_file: MediaFile, now: datetime) -> bool:
+def expires_at(media_file: MediaFile) -> datetime:
     created_at = media_file.created_at
     if created_at.tzinfo is None:
         created_at = created_at.replace(tzinfo=UTC)
-    expires_at = created_at + timedelta(seconds=media_file.retention_seconds)
-    return expires_at <= now
+    return created_at + timedelta(seconds=media_file.retention_seconds)
 
 
 def run_retention_job_once(
@@ -70,9 +69,8 @@ def run_retention_job_once(
     try:
         candidates = session.scalars(
             select(MediaFile)
-            .where(MediaFile.created_at <= oldest_candidate)
+            .where(MediaFile.created_at <= oldest_candidate, MediaFile.status != MediaStatus.PROCESSING)
             .order_by(MediaFile.created_at)
-            .with_for_update(skip_locked=True)
         ).all()
 
         for media_file in candidates:
@@ -86,10 +84,21 @@ def run_retention_job_once(
                     media_file.id,
                 )
                 continue
-            if not _is_expired(media_file, now):
+            if expires_at(media_file) > now:
                 continue
 
             try:
+                claim = session.execute(
+                    update(MediaFile).where(MediaFile.id == media_file.id, MediaFile.status != MediaStatus.PROCESSING)
+                    .values(status=MediaStatus.EXPIRED)
+                )
+                if not claim.rowcount:
+                    continue
+                detail = session.get(ProcessingDetail, media_file.id)
+                if detail is not None and detail.original_storage_key:
+                    _resolve_storage_path(root, detail.original_storage_key).unlink(missing_ok=True)
+                    detail.original_storage_key = ""
+                    detail.original_filename = ""
                 file_path = _resolve_storage_path(root, media_file.storage_key)
                 file_present = file_path.exists()
                 if file_present:
@@ -97,6 +106,7 @@ def run_retention_job_once(
                         raise OSError("Ścieżka wskazuje na obiekt niebędący plikiem.")
                     file_path.unlink()
             except ValueError as error:
+                session.rollback()
                 logger.error(
                     "Pominięto plik z nieprawidłową ścieżką; media_id=%s: %s",
                     media_file.id,
@@ -104,6 +114,7 @@ def run_retention_job_once(
                 )
                 continue
             except OSError:
+                session.rollback()
                 logger.exception(
                     "Nie udało się usunąć pliku; media_id=%s",
                     media_file.id,
@@ -122,11 +133,8 @@ def run_retention_job_once(
                     },
                 )
             )
-            session.execute(
-                delete(ProcessingMetric).where(
-                    ProcessingMetric.media_file_id == media_file.id
-                )
-            )
+            if detail is None:
+                session.execute(delete(ProcessingMetric).where(ProcessingMetric.media_file_id == media_file.id))
             session.delete(media_file)
             try:
                 session.commit()

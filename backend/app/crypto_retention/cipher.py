@@ -48,6 +48,11 @@ def decrypt_fragment(
     """Odszyfrowuje dane dla tożsamości z właściwym zakresem."""
     if not principal.has_scope("media:decrypt"):
         raise PermissionError("Do odszyfrowania wymagany jest zakres media:decrypt.")
+    return open_fragment(ciphertext, associated_data=associated_data)
+
+
+def open_fragment(ciphertext: str, *, associated_data: bytes) -> bytes:
+    """Odczyt w obrębie zaufanego komponentu."""
     try:
         version, encoded_payload = ciphertext.split(".", maxsplit=1)
         if version != _FORMAT_VERSION:
