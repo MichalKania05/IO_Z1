@@ -373,3 +373,21 @@ class FFmpegTranscoder:
         if not frames:
             raise MediaTranscodeError("FFmpeg nie wyeksportował żadnych klatek.")
         return frames
+
+
+def ffmpeg_command() -> list[str]:
+    return [settings.ffmpeg_binary, "-hide_banner", "-loglevel", "error", "-nostdin", "-n"]
+
+
+def run_ffmpeg(arguments: list[str], *, timeout: float, stage: str) -> None:
+    try:
+        subprocess.run(
+            [*ffmpeg_command(), *arguments], stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE, timeout=timeout, check=True,
+        )
+    except FileNotFoundError as error:
+        raise MediaToolUnavailable("Nie znaleziono programu FFmpeg.") from error
+    except subprocess.TimeoutExpired:
+        raise MediaTranscodeError(f"FFmpeg przekroczył czas operacji {stage}.") from None
+    except subprocess.CalledProcessError as error:
+        raise MediaTranscodeError(f"FFmpeg nie ukończył operacji {stage} (kod {error.returncode}).") from None

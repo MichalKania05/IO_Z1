@@ -34,7 +34,8 @@ class Settings(BaseSettings):
     aes_256_key_base64: SecretStr
     bootstrap_token: SecretStr | None = None
     default_admin_username: str = "admin"
-    default_admin_password: SecretStr = SecretStr("admin123456789")
+    default_admin_password: SecretStr | None = None
+    default_admin_totp_secret: SecretStr | None = None
 
     max_upload_size_bytes: int = Field(default=2_000_000_000, ge=1_000_000)
     max_media_duration_seconds: int = Field(default=1800, ge=1, le=1800)
@@ -59,8 +60,17 @@ class Settings(BaseSettings):
         ge=MIN_RETENTION_SECONDS,
         le=MAX_RETENTION_SECONDS,
     )
-    retention_scan_interval_seconds: int = Field(default=5, ge=1, le=3600)
+    retention_scan_interval_seconds: int = Field(default=1, ge=1, le=3600)
     media_storage_root: Path = Path("storage/media")
+    media_work_root: Path | None = None
+    model_directory: Path = Path("models")
+    inference_threads: int = Field(default=2, ge=1, le=16)
+    yolo_image_size: int = Field(default=640, ge=320, le=1280, multiple_of=32)
+    reporter_consents_path: Path | None = None
+    tesseract_binary: str = "tesseract"
+    rtsp_output_url: SecretStr | None = None
+    rtsp_segment_seconds: int = Field(default=2, ge=1, le=4)
+    rtsp_fps: int = Field(default=5, ge=1, le=30)
 
     @field_validator("jwt_secret_key")
     @classmethod

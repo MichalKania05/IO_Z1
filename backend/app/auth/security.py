@@ -7,15 +7,11 @@ from datetime import UTC, datetime, timedelta
 
 import jwt
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
+from argon2.exceptions import InvalidHashError, VerificationError
 
 from app.config import settings
 
 _password_hasher = PasswordHasher()
-
-
-class AuthenticationError(Exception):
-    """Nieprawidłowe dane logowania."""
 
 
 @dataclass(frozen=True)
@@ -42,18 +38,16 @@ def verify_password(password: str, password_hash: str) -> bool:
     """Weryfikuje hasło bez ujawniania, która część logowania była błędna."""
     try:
         return _password_hasher.verify(password_hash, password)
-    except VerifyMismatchError:
+    except (VerificationError, InvalidHashError):
         return False
 
 
-def authenticate_and_create_access_token(
+def create_access_token(
     *,
     user_id: str,
-    password: str,
-    password_hash: str,
     scopes: Iterable[str],
 ) -> str:
-    """Weryfikuje hasło i tworzy krótko żyjący token dostępu."""
+    """Tworzy token po weryfikacji dwóch składników."""
     normalized_scopes = sorted(set(scopes))
     if any(
         not scope or any(character.isspace() for character in scope)
@@ -61,14 +55,11 @@ def authenticate_and_create_access_token(
     ):
         raise ValueError("Zakresy uprawnień muszą być niepustymi nazwami bez spacji.")
 
-    generic_error = "Nieprawidłowe dane uwierzytelniające."
-    if not user_id.strip() or not verify_password(password, password_hash):
-        raise AuthenticationError(generic_error)
-
     now = datetime.now(UTC)
     claims = {
         "sub": user_id,
         "scope": " ".join(normalized_scopes),
+        "amr": ["pwd", "otp"],
         "iss": settings.jwt_issuer,
         "aud": settings.jwt_audience,
         "iat": now,

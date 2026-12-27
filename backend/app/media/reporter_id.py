@@ -4,6 +4,9 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
+from threading import RLock
+import json
+from pathlib import Path
 
 
 class ReporterIdentityError(ValueError):
@@ -55,6 +58,8 @@ class ReporterIdentityRegistry:
         self._similarity_threshold = similarity_threshold
         self._ambiguity_margin = ambiguity_margin
         self._embedding_size: int | None = None
+        self._lock = RLock()
+        self._voice_samples: dict[str, tuple[float, ...]] = {}
         self._references: dict[str, list[tuple[tuple[float, ...], str]]] = {}
         self._verified_voice_tracks: dict[str, dict[str, str]] = {}
 
@@ -99,13 +104,30 @@ class ReporterIdentityRegistry:
             )
 
         embedding = self._extract_single_face(image_bytes)
-        if self._embedding_size is not None and len(embedding) != self._embedding_size:
-            raise ReporterIdentityError("Wektor ma inną długość niż pozostałe wzorce.")
+        with self._lock:
+            if self._embedding_size is not None and len(embedding) != self._embedding_size:
+                raise ReporterIdentityError("Wektor ma inną długość niż pozostałe wzorce.")
+            references = self._references.setdefault(reporter_id, [])
+            if len(references) >= 10:
+                raise ReporterIdentityError("Można dodać do 10 zdjęć.")
+            self._embedding_size = len(embedding)
+            references.append((embedding, consent_record_id))
 
-        self._embedding_size = len(embedding)
-        self._references.setdefault(reporter_id, []).append(
-            (embedding, consent_record_id)
-        )
+    def reference_records(self, reporter_id: str) -> frozenset[str]:
+        with self._lock:
+            return frozenset(record for _, record in self._references.get(reporter_id, ()))
+
+    def register_voice_embedding(self, reporter_id: str, embedding: Sequence[float]) -> None:
+        vector = self._normalize_embedding(embedding)
+        with self._lock:
+            if reporter_id not in self._references:
+                raise ReporterIdentityError("Najpierw dodaj zdjęcie reportera.")
+            self._voice_samples[reporter_id] = vector
+
+    def voice_references(self, reporter_id: str) -> tuple[tuple[float, ...], ...]:
+        with self._lock:
+            vector = self._voice_samples.get(reporter_id)
+            return (vector,) if vector is not None else ()
 
     def register_verified_voice_track(
         self,
@@ -146,16 +168,24 @@ class ReporterIdentityRegistry:
     def identify_embedding(
         self,
         embedding: Sequence[float],
+        *,
+        reporter_id: str | None = None,
     ) -> ReporterMatch | None:
         """Porównuje wektor z rejestrem i odrzuca wynik niepewny lub niejednoznaczny."""
-        if not self._references:
+        with self._lock:
+            snapshot = {
+                key: tuple(refs) for key, refs in self._references.items()
+                if reporter_id is None or key == reporter_id
+            }
+            embedding_size = self._embedding_size
+        if not snapshot:
             return None
         normalized = self._normalize_embedding(embedding)
-        if len(normalized) != self._embedding_size:
+        if len(normalized) != embedding_size:
             raise ReporterIdentityError("Wektor ma niezgodną długość.")
 
         reporter_scores: list[tuple[str, float, str]] = []
-        for reporter_id, references in self._references.items():
+        for reporter_id, references in snapshot.items():
             best_reference = max(
                 references,
                 key=lambda reference: math.fsum(
@@ -187,8 +217,30 @@ class ReporterIdentityRegistry:
 
     def remove_reporter(self, reporter_id: str) -> bool:
         """Usuwa wzorce reportera z pamięci procesu."""
-        removed = self._references.pop(reporter_id, None) is not None
-        self._verified_voice_tracks.pop(reporter_id, None)
-        if not self._references:
-            self._embedding_size = None
-        return removed
+        with self._lock:
+            removed = self._references.pop(reporter_id, None) is not None
+            self._verified_voice_tracks.pop(reporter_id, None)
+            self._voice_samples.pop(reporter_id, None)
+            if not self._references:
+                self._embedding_size = None
+            return removed
+
+
+class FileConsentVerifier:
+    """Lokalny rejestr weryfikowanych zgód dostępny administratorowi systemu."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def verify_reporter_consent(self, consent_record_id: str, *, reporter_id: str, requested_by: str) -> bool:
+        try:
+            records = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(records, list) and any(
+            isinstance(record, dict)
+            and record.get("record_id") == consent_record_id
+            and record.get("reporter_id") == reporter_id
+            and record.get("operator_id") == requested_by
+            for record in records
+        )

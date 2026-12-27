@@ -1,19 +1,10 @@
 """Testy lokalnej ścieżki maskowania twarzy w nagraniu wideo."""
 
-from pathlib import Path
-
 import cv2
 import numpy as np
 
 from app.ai.face_tracker import FaceBox
-from app.auth.security import AuthenticatedPrincipal
 from app.config import settings
-from app.crypto_retention.cipher import decrypt_fragment
-from app.media.loader import MediaInfo
-from app.media.transcoder import FFmpegTranscoder
-from app.models import PseudonymizationCategory
-from app.services import runtime
-from app.ai.pipeline import ProcessingConfig
 
 
 def test_local_opencv_cascade_loads_and_ignores_blank_frame() -> None:
@@ -34,97 +25,107 @@ def test_opencv_cascade_is_available_for_profile_faces() -> None:
 
 
 class FixedFaceDetector:
-    def detect(self, frame_jpeg: bytes) -> tuple[FaceBox, ...]:
-        _ = frame_jpeg
+    def detect(self, frame) -> tuple[FaceBox, ...]:
         return (FaceBox(20, 20, 76, 76, 1.0),)
 
 
-def test_video_processor_masks_detected_faces_and_records_reversible_region(
-    tmp_path: Path,
-    monkeypatch,
+def test_result_masks_faces_and_original_can_be_restored(
+    tmp_path, monkeypatch, session_factory
 ) -> None:
+    from fractions import Fraction
+    from uuid import uuid4
+
+    import av
+    from fastapi.testclient import TestClient
+    from app.auth.security import create_access_token
+    from app.crypto_retention.media_cipher import MAGIC
+    from app.database import get_db
+    from app.main import app
+
     source = tmp_path / "source.mp4"
-    writer = cv2.VideoWriter(
-        str(source),
-        cv2.VideoWriter_fourcc(*"mp4v"),
-        5.0,
-        (96, 96),
-    )
-    assert writer.isOpened()
-    frame = np.indices((96, 96)).sum(axis=0).astype(np.uint8)
-    image = np.stack((frame, np.flipud(frame), np.fliplr(frame)), axis=2)
-    for _ in range(5):
-        writer.write(image)
-    writer.release()
+    with av.open(str(source), "w") as output:
+        track = output.add_stream("libx264", rate=5)
+        track.width, track.height, track.pix_fmt = 1280, 720, "yuv420p"
+        for index in range(5):
+            frame = av.VideoFrame.from_ndarray(
+                np.full((720, 1280, 3), 210, np.uint8), format="bgr24"
+            )
+            frame.pts, frame.time_base = index, Fraction(1, 5)
+            for packet in track.encode(frame):
+                output.mux(packet)
+        for packet in track.encode(None):
+            output.mux(packet)
 
-    monkeypatch.setattr(settings, "media_storage_root", tmp_path)
-    monkeypatch.setattr(
-        runtime,
-        "load_file",
-        lambda path: MediaInfo(
-            source=path,
-            container="mp4",
-            duration_seconds=1.0,
-            video_codec="mpeg4",
-            audio_codec=None,
-            width=96,
-            height=96,
-        ),
-    )
-    monkeypatch.setattr(
-        "app.ai.opencv_face.OpenCVHaarFaceDetector",
-        FixedFaceDetector,
-    )
+    original = source.read_bytes()
+    monkeypatch.setattr(settings, "media_storage_root", tmp_path / "media")
+    monkeypatch.setattr(settings, "media_work_root", tmp_path / "work")
+    monkeypatch.setattr("app.ai.vision.model_path", lambda name: tmp_path / name)
+    monkeypatch.setattr("app.ai.vision._yolo", lambda *_: FixedFaceDetector())
+    monkeypatch.setattr("app.crypto_retention.media_cipher.BLOCK_SIZE", 512)
 
-    def copy_silent_video(
-        self: FFmpegTranscoder,
-        silent_video_path: Path,
-        original_media_path: Path,
-        output_path: Path,
-        **kwargs: object,
-    ) -> Path:
-        _ = self, original_media_path, kwargs
-        output_path.write_bytes(silent_video_path.read_bytes())
-        return output_path
+    def db():
+        with session_factory() as session:
+            yield session
 
-    monkeypatch.setattr(
-        FFmpegTranscoder,
-        "mux_original_audio",
-        copy_silent_video,
+    user = str(uuid4())
+    token = create_access_token(
+        user_id=user, scopes=["media:write", "media:decrypt", "stats:read:own"]
     )
-
-    outcome = runtime.FFmpegMediaProcessor().process_file(
-        source,
-        media_id="test-media",
-        config=ProcessingConfig(
-            enabled_categories=frozenset({PseudonymizationCategory.FACE}),
-        ),
-    )
-
-    assert outcome.output_path.is_file()
-    assert outcome.reversible_manifest
-    first_region = outcome.reversible_manifest[0]
-    assert first_region["category"] == "FACE"
-    assert first_region["associated_data"] == "face:test-media:0:1"
-    restored_region = decrypt_fragment(
-        first_region["ciphertext"],
-        associated_data=first_region["associated_data"].encode("utf-8"),
-        principal=AuthenticatedPrincipal(
-            subject="test-owner",
-            scopes=frozenset({"media:decrypt"}),
-            token_id="test-token",
-        ),
-    )
-    assert restored_region.startswith(b"\xff\xd8")
-
-    original = cv2.VideoCapture(str(source))
-    processed = cv2.VideoCapture(str(outcome.output_path))
-    original_ok, original_frame = original.read()
-    processed_ok, processed_frame = processed.read()
-    original.release()
-    processed.release()
-    assert original_ok and processed_ok
-    assert not np.array_equal(
-        original_frame[20:76, 20:76],
-        processed_frame[20:76, 20:76],
-    )
+    headers = {"Authorization": f"Bearer {token}"}
+    app.dependency_overrides[get_db] = db
+    try:
+        with TestClient(app) as client:
+            upload = client.post(
+                "/api/media/upload",
+                files={"file": ("source.mp4", original, "video/mp4")},
+                headers=headers,
+            )
+            assert upload.status_code == 201, upload.text
+            storage = settings.media_storage_root
+            assert all(
+                path.read_bytes().startswith(MAGIC)
+                for path in (storage / "uploads").iterdir()
+            )
+            input_id = upload.json()["id"]
+            response = client.post(
+                f"/api/media/{input_id}/process",
+                json={"categories": ["FACE"], "retention_seconds": 30},
+                headers=headers,
+            )
+            assert response.status_code == 200, response.text
+            media_id = response.json()["media"]["id"]
+            assert (
+                client.get(f"/api/media/{input_id}/result", headers=headers).status_code
+                == 404
+            )
+            assert all(
+                path.read_bytes().startswith(MAGIC)
+                for folder in ("originals", "results")
+                for path in (storage / folder).iterdir()
+            )
+            result = client.get(f"/api/media/{media_id}/result", headers=headers)
+            assert result.status_code == 200
+            result_path = tmp_path / "result.mp4"
+            result_path.write_bytes(result.content)
+            with av.open(str(result_path)) as video:
+                processed = next(video.decode(video=0)).to_ndarray(format="bgr24")
+            assert np.max(processed[30:66, 30:66]) < 10
+            assert np.mean(processed[100:170, 100:170]) > 190
+            assert (
+                client.get(f"/api/media/{media_id}/original", headers=headers).content
+                == original
+            )
+            viewer = create_access_token(user_id=user, scopes=["media:write"])
+            assert (
+                client.get(
+                    f"/api/media/{media_id}/original",
+                    headers={"Authorization": f"Bearer {viewer}"},
+                ).status_code
+                == 403
+            )
+            report = client.get(f"/api/stats/media/{media_id}", headers=headers)
+            assert report.status_code == 200, report.text
+            assert report.json()["faces"] == 5
+            assert report.json()["output_bytes"] == len(result.content)
+    finally:
+        app.dependency_overrides.pop(get_db, None)

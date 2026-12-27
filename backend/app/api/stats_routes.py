@@ -13,7 +13,7 @@ from app.auth.security import AuthenticatedPrincipal
 from app.database import get_db
 from app.models import MediaFile
 from app.stats.reports import (
-    export_reports_csv,
+    export_reports_pdf,
     get_all_reports,
     get_global_report,
     get_media_report,
@@ -38,25 +38,27 @@ def _owner_filter(principal: AuthenticatedPrincipal) -> UUID | None:
 @router.get("/global", response_model=None)
 def global_report(
     session: DbSession,
-    output_format: Literal["json", "csv"] = Query(default="json", alias="format"),
-    principal: AuthenticatedPrincipal = Depends(require_scopes("stats:read:any")),
+    output_format: Literal["json", "pdf"] = Query(default="json", alias="format"),
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> dict[str, int | float | str | None] | Response:
-    """Zwraca agregat globalny; format CSV zawiera pojedynczy wiersz."""
-    report = get_global_report(session)
-    if output_format == "csv":
+    """Zwraca agregat globalny w JSON lub czytelnym raporcie PDF."""
+    if not any(principal.has_scope(scope) for scope in ("stats:read:own", "stats:read:any")):
+        raise HTTPException(status_code=403, detail="Brak uprawnień do statystyk.")
+    report = get_global_report(session, owner_id=_owner_filter(principal))
+    if output_format == "pdf":
         return Response(
-            content=export_reports_csv([report]),
-            media_type="text/csv; charset=utf-8",
-            headers={"Content-Disposition": 'attachment; filename="raport-globalny.csv"'},
+            content=export_reports_pdf([report], principal.subject),
+            media_type="application/pdf",
+            headers={"Content-Disposition": 'attachment; filename="raport-globalny.pdf"'},
         )
-    return report.to_dict()
+    return report.to_dict(principal.subject)
 
 
 @router.get("/media/{media_file_id}", response_model=None)
 def media_report(
     media_file_id: UUID,
     session: DbSession,
-    output_format: Literal["json", "csv"] = Query(default="json", alias="format"),
+    output_format: Literal["json", "pdf"] = Query(default="json", alias="format"),
     principal: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> dict[str, int | float | str | None] | Response:
     """Zwraca raport tylko dla właściciela pliku lub uprawnionego administratora."""
@@ -82,27 +84,27 @@ def media_report(
         media_file_id,
         owner_id=owner_id,
     )
-    if output_format == "csv":
+    if output_format == "pdf":
         return Response(
-            content=export_reports_csv([report]),
-            media_type="text/csv; charset=utf-8",
-            headers={"Content-Disposition": 'attachment; filename="raport-pliku.csv"'},
+            content=export_reports_pdf([report], principal.subject),
+            media_type="application/pdf",
+            headers={"Content-Disposition": 'attachment; filename="raport-pliku.pdf"'},
         )
-    return report.to_dict()
+    return report.to_dict(principal.subject)
 
 
 @router.get("", response_model=None)
 def reports_export(
     session: DbSession,
-    output_format: Literal["json", "csv"] = Query(default="json", alias="format"),
+    output_format: Literal["json", "pdf"] = Query(default="json", alias="format"),
     principal: AuthenticatedPrincipal = Depends(require_scopes("stats:read:any")),
 ) -> list[dict[str, int | float | str | None]] | Response:
     """Eksportuje podsumowania wszystkich plików z zarejestrowanymi metrykami."""
     reports = get_all_reports(session)
-    if output_format == "csv":
+    if output_format == "pdf":
         return Response(
-            content=export_reports_csv(reports),
-            media_type="text/csv; charset=utf-8",
-            headers={"Content-Disposition": 'attachment; filename="raporty.csv"'},
+            content=export_reports_pdf(reports, principal.subject),
+            media_type="application/pdf",
+            headers={"Content-Disposition": 'attachment; filename="raporty.pdf"'},
         )
-    return [report.to_dict() for report in reports]
+    return [report.to_dict(principal.subject) for report in reports]

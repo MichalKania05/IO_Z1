@@ -108,6 +108,7 @@ def _run_ffprobe(source: MediaSource) -> dict[str, object]:
         )
         input_value = validated_source.url
     else:
+        arguments.extend(["-protocol_whitelist", "file,pipe", "-format_whitelist", "mp3,mov,mp4,m4a,3gp,3g2,mj2"])
         input_value = str(source)
 
     arguments.extend(["-show_format", "-show_streams", "-of", "json", input_value])
@@ -206,6 +207,7 @@ def _validate_and_build_info(
 
     video_streams = [
         stream for stream in streams if stream.get("codec_type") == "video"
+        and not (isinstance(stream.get("disposition"), dict) and stream["disposition"].get("attached_pic"))
     ]
     audio_streams = [
         stream for stream in streams if stream.get("codec_type") == "audio"
@@ -229,10 +231,10 @@ def _validate_and_build_info(
             raise MediaValidationError("Nie można ustalić rozdzielczości wideo.")
         width, height = raw_width, raw_height
         if (
-            width < settings.min_video_width
-            or height < settings.min_video_height
-            or width > settings.max_video_width
-            or height > settings.max_video_height
+            max(width, height) < settings.min_video_width
+            or min(width, height) < settings.min_video_height
+            or max(width, height) > settings.max_video_width
+            or min(width, height) > settings.max_video_height
         ):
             raise MediaValidationError(
                 "Rozdzielczość wideo musi mieścić się w zakresie 720p–4K."

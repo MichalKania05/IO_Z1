@@ -22,6 +22,7 @@ class ProcessingConfig:
     enabled_categories: frozenset[PseudonymizationCategory]
     language: Literal["pl", "en"] = "pl"
     removed_voice_terms: tuple[str, ...] = ()
+    reporter_id: str | None = None
 
 
 @dataclass(frozen=True)

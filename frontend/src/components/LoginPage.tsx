@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
+import type { UserCreatedResponse } from "../services/api";
 import { api, ApiError } from "../services/api";
 
 interface LoginPageProps {
@@ -10,22 +11,21 @@ export default function LoginPage({ onAuthenticated }: LoginPageProps) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
+  const [code, setCode] = useState("");
+  const [enrollment, setEnrollment] = useState<UserCreatedResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [mode, setMode] = useState<"login" | "register">("login");
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
-    setSuccess("");
     setLoading(true);
     try {
       if (mode === "register") {
-        await api.register(username.trim(), password);
-        setSuccess("Konto utworzone. Możesz się teraz zalogować.");
+        setEnrollment(await api.register(username.trim(), password));
         setMode("login");
       } else {
-        const result = await api.login(username.trim(), password);
+        const result = await api.login(username.trim(), password, code);
         onAuthenticated(result.access_token);
       }
     } catch (caught) {
@@ -84,21 +84,34 @@ export default function LoginPage({ onAuthenticated }: LoginPageProps) {
               id="password"
               name="password"
               type="password"
-              autoComplete="current-password"
+              autoComplete={mode === "register" ? "new-password" : "current-password"}
+              minLength={mode === "register" ? 12 : undefined}
               required
               value={password}
               onChange={(event) => setPassword(event.target.value)}
             />
           </div>
+          {mode === "login" && (
+            <div className="field">
+              <label htmlFor="totp-code">Kod 2FA</label>
+              <input id="totp-code" name="totp_code" type="text" inputMode="numeric"
+                pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code"
+                required value={code} onChange={(event) => setCode(event.target.value)} />
+            </div>
+          )}
           {error && (
             <p className="form-message form-message--error" role="alert">
               {error}
             </p>
           )}
-          {success && (
-            <p className="form-message form-message--success" role="status">
-              {success}
-            </p>
+          {enrollment && (
+            <div className="notice totp-enrollment" role="status">
+              <strong>Dodaj konto do aplikacji uwierzytelniającej.</strong>
+              <img src={`data:image/svg+xml;base64,${enrollment.totp_qr}`} width={144} height={144}
+                alt="Kod QR konfiguracji 2FA" />
+              <span>Klucz do ręcznego wpisania</span>
+              <code>{enrollment.totp_secret}</code>
+            </div>
           )}
           <button className="button button--primary button--wide" disabled={loading}>
             {loading
@@ -117,7 +130,7 @@ export default function LoginPage({ onAuthenticated }: LoginPageProps) {
           onClick={() => {
             setMode((current) => current === "login" ? "register" : "login");
             setError("");
-            setSuccess("");
+            setEnrollment(null);
           }}
           disabled={loading}
         >
@@ -128,7 +141,7 @@ export default function LoginPage({ onAuthenticated }: LoginPageProps) {
 
         <p className="security-note">
           <span aria-hidden="true">●</span>
-          Sesja wymaga hasła.
+          Logowanie wymaga hasła i kodu jednorazowego.
         </p>
       </section>
       <footer className="login-footer">

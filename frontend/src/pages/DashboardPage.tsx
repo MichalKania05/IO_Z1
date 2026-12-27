@@ -1,5 +1,4 @@
 import { useState } from "react";
-import ConfigPanel from "../components/ConfigPanel";
 import ReporterSetup from "../components/ReporterSetup";
 import StatsView from "../components/StatsView";
 import StreamPlayer from "../components/StreamPlayer";
@@ -12,6 +11,7 @@ interface DashboardPageProps {
 
 export default function DashboardPage({ token, onLogout }: DashboardPageProps) {
   const [selectedMedia, setSelectedMedia] = useState<MediaResponse | null>(null);
+  const [activeReporter, setActiveReporter] = useState("");
 
   return (
     <div className="app-shell">
@@ -33,9 +33,6 @@ export default function DashboardPage({ token, onLogout }: DashboardPageProps) {
         <nav>
           <a className="nav-link is-current" href="#material">
             <span aria-hidden="true">◉</span> Przetwarzanie
-          </a>
-          <a className="nav-link" href="#konfiguracja">
-            <span aria-hidden="true">⚙</span> Reguły
           </a>
           <a className="nav-link" href="#reporter">
             <span aria-hidden="true">◎</span> Reporter
@@ -73,10 +70,9 @@ export default function DashboardPage({ token, onLogout }: DashboardPageProps) {
         <div className="page-content">
           <section className="welcome-row" aria-labelledby="page-title">
             <div>
-              <p className="eyebrow">PANEL ROBOCZY / 01</p>
-              <h1 id="page-title">Dzień dobry</h1>
+              <h1 id="page-title">Pseudonimizacja mediów</h1>
               <p className="welcome-copy">
-                Zarządzaj materiałami i regułami pseudonimizacji w jednym miejscu.
+                Zarządzaj przetwarzaniem materiałów i statystykami.
               </p>
             </div>
             <div className="welcome-decoration" aria-hidden="true">
@@ -87,19 +83,12 @@ export default function DashboardPage({ token, onLogout }: DashboardPageProps) {
             </div>
           </section>
 
-          <StreamPlayer token={token} onResultReady={setSelectedMedia} />
+          <StreamPlayer token={token} activeReporter={activeReporter} onResultReady={setSelectedMedia} />
 
-          <div className="panel-grid">
-            <ConfigPanel token={token} />
-            <ReporterSetup token={token} />
-          </div>
+          <ReporterSetup token={token} onReporterChange={setActiveReporter} />
 
           <StatsView token={token} selectedMedia={selectedMedia} />
         </div>
-        <footer className="page-footer">
-          <span>Pracownia prywatności</span>
-          <span>Przetwarzaj odpowiedzialnie. Chroń prywatność.</span>
-        </footer>
       </main>
     </div>
   );
