@@ -12,7 +12,6 @@ from sqlalchemy import func, select, update
 from app.ai.vision import ReporterPhotoExtractor
 from app.api.audit_routes import router as audit_router
 from app.api.auth_routes import router as auth_router
-from app.api.config_routes import router as config_router
 from app.api.media_routes import router as media_router
 from app.api.stats_routes import router as stats_router
 from app.auth.security import hash_password
@@ -120,7 +119,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title=settings.app_name, lifespan=lifespan)
-for router in (auth_router, config_router, media_router, stats_router, audit_router):
+for router in (auth_router, media_router, stats_router, audit_router):
     app.include_router(router, prefix="/api")
 
 

@@ -27,7 +27,7 @@ def utc_now() -> datetime:
 
 
 class PseudonymizationCategory(str, Enum):
-    """Rodzaj danych objętych regułą pseudonimizacji."""
+    """Rodzaj pseudonimizowanych danych."""
 
     FACE = "FACE"
     TXT = "TXT"
@@ -81,40 +81,6 @@ class MediaFile(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, index=True
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
-    )
-
-
-class ConfigRule(Base):
-    """Reguła dla kategorii danych z ograniczonym okresem retencji."""
-
-    __tablename__ = "config_rules"
-    __table_args__ = (
-        CheckConstraint(
-            f"retention_seconds >= {MIN_RETENTION_SECONDS} "
-            f"AND retention_seconds <= {MAX_RETENTION_SECONDS}",
-            name="ck_config_rule_retention_range",
-        ),
-    )
-
-    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
-    name: Mapped[str] = mapped_column(String(120), nullable=False)
-    category: Mapped[PseudonymizationCategory] = mapped_column(
-        SqlEnum(
-            PseudonymizationCategory,
-            name="pseudonymization_category",
-            native_enum=False,
-        ),
-        nullable=False,
-    )
-    retention_seconds: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=settings.default_retention_seconds
-    )
-    enabled: Mapped[bool] = mapped_column(nullable=False, default=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=utc_now
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now

@@ -33,7 +33,7 @@ Jeśli masz dotychczasową bazę, zachowaj ustawienia połączenia oraz klucze z
 
 1. Wybierz jeden lub kilka plików MP4, MOV lub MP3. Materiał może trwać do 30 minut. Wideo H.264 lub H.265 może mieć od 720p do UHD 4K, także w orientacji pionowej. Domyślny limit rozmiaru to 2 GB.
 2. Zaznacz twarze, napisy z tablicami lub głos. Ustaw język i retencję (5 sekund do 7 dni). W polu fraz możesz wskazać rozdzielone przecinkami słowa i zwroty do wyciszenia.
-3. Po zakończeniu sprawdź podgląd i pobierz wynik. Raport CSV możesz pobrać dla wybranego pliku lub globalnie. Raport zawiera liczniki detekcji, słów, bajty wejścia i wyjścia oraz czas względem długości materiału.
+3. Po zakończeniu sprawdź podgląd i pobierz wynik. Czytelny raport PDF możesz pobrać dla wybranego pliku lub globalnie. Zawiera liczniki detekcji, słów, bajty wejścia i wyjścia oraz czas względem długości materiału.
 4. Uprawniony operator może pobrać odszyfrowany oryginał bajt w bajt. W RTSP oryginałem jest nagranie przechwyconej transmisji.
 
 ### Reporter

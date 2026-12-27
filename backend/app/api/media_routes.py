@@ -54,7 +54,6 @@ from app.media.loader import (
 from app.media.transcoder import MediaTranscodeError
 from app.models import (
     AuditLog,
-    ConfigRule,
     MediaFile,
     MediaStatus,
     ProcessingDetail,
@@ -178,25 +177,18 @@ def _response(media: MediaFile) -> MediaResponse:
 
 
 def _active_config(
-    session: Session,
     options: ProcessingOptions,
     principal: AuthenticatedPrincipal,
 ) -> tuple[ProcessingConfig, int]:
-    rules = session.scalars(
-        select(ConfigRule).where(ConfigRule.enabled.is_(True))
-    ).all()
-    categories = (
-        frozenset(rule.category for rule in rules)
-        if options.categories is None
-        else frozenset(options.categories)
-    )
+    categories = frozenset(options.categories or ())
     if not categories:
         raise HTTPException(
             status_code=422, detail="Wybierz co najmniej jedną kategorię."
         )
-    ttl = options.retention_seconds or min(
-        (rule.retention_seconds for rule in rules),
-        default=settings.default_retention_seconds,
+    ttl = (
+        options.retention_seconds
+        if options.retention_seconds is not None
+        else settings.default_retention_seconds
     )
     reporter_key = None
     if options.reporter_id:
@@ -414,7 +406,7 @@ def process_rtsp(
     processor = get_media_processor()
     if processor is None:
         raise HTTPException(status_code=503, detail="Potok jest niedostępny.")
-    config, retention = _active_config(session, request, principal)
+    config, retention = _active_config(request, principal)
     owner_id, job_id = _owner_id(principal), str(request.job_id)
     session.rollback()
     try:
@@ -634,7 +626,7 @@ def process_uploaded_media(
     if processor is None:
         raise HTTPException(status_code=503, detail="Potok jest niedostępny.")
     config, retention = _active_config(
-        session, options or ProcessingOptions(language=language), principal
+        options or ProcessingOptions(language=language), principal
     )
     key = source.storage_key
     stored_input = _storage_path(key)

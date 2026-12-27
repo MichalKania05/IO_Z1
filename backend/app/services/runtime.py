@@ -421,7 +421,6 @@ class FFmpegMediaProcessor:
 ALL_ADMIN_SCOPES = frozenset(
     {
         "users:write",
-        "config:write",
         "media:write",
         "media:read:any",
         "media:decrypt",

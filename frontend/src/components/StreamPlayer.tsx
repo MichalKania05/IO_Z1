@@ -97,21 +97,6 @@ export default function StreamPlayer({ token, activeReporter, onResultReady }: P
     }
   }
 
-  async function useSavedRules() {
-    setError("");
-    try {
-      const rules = (await api.getRules(token)).filter((rule) => rule.enabled);
-      if (!rules.length) {
-        setError("Brak aktywnych zapisanych reguł.");
-        return;
-      }
-      setEnabled(Array.from(new Set(rules.map((rule) => rule.category))));
-      setRetention(Math.min(...rules.map((rule) => rule.retention_seconds)));
-    } catch (caught) {
-      setError(describe(caught, "Nie udało się odczytać reguł."));
-    }
-  }
-
   async function processFile(file: File, options: ProcessingOptions) {
     const uploaded = await api.uploadMedia(token, file);
     let stopped = false;
@@ -259,7 +244,6 @@ export default function StreamPlayer({ token, activeReporter, onResultReady }: P
                   {label}
                 </label>
               ))}
-              <button className="button button--quiet" type="button" onClick={() => void useSavedRules()}>Wczytaj reguły</button>
             </fieldset>
             {activeReporter && (
               <label className="mask-option">

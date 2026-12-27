@@ -89,11 +89,11 @@ export default function StatsView({ token, selectedMedia }: StatsViewProps) {
   }, [refresh]);
   useEffect(() => { if (selectedMedia) setScope("media"); }, [selectedMedia]);
 
-  async function exportCsv() {
+  async function exportPdf() {
     setExporting(true);
     try {
-      const blob = await api.downloadCsv(token, isMedia ? selectedMedia.id : undefined);
-      saveBlob(blob, isMedia ? "raport-pliku.csv" : "raport-globalny.csv");
+      const blob = await api.downloadPdf(token, isMedia ? selectedMedia.id : undefined);
+      saveBlob(blob, isMedia ? "raport-pliku.pdf" : "raport-globalny.pdf");
     } catch (caught) {
       const message =
         caught instanceof ApiError
@@ -128,10 +128,10 @@ export default function StatsView({ token, selectedMedia }: StatsViewProps) {
           <button
             className="button button--outline"
             type="button"
-            onClick={() => void exportCsv()}
+            onClick={() => void exportPdf()}
             disabled={exporting}
           >
-            {exporting ? "Eksportowanie…" : "Pobierz CSV"}
+            {exporting ? "Eksportowanie…" : "Pobierz PDF"}
           </button>
         </div>
       </div>

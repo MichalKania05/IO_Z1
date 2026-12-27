@@ -7,16 +7,6 @@ export interface TokenResponse {
   expires_in: number;
 }
 
-export interface ConfigRule {
-  id: string;
-  name: string;
-  category: Category;
-  retention_seconds: number;
-  enabled: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
 export interface MediaResponse {
   id: string;
   original_filename: string;
@@ -171,31 +161,6 @@ export const api = {
     });
   },
 
-  getRules(token: string): Promise<ConfigRule[]> {
-    return request<ConfigRule[]>("/config/rules", token);
-  },
-
-  saveRule(
-    token: string,
-    rule: Pick<ConfigRule, "name" | "category" | "retention_seconds" | "enabled">,
-    existingId?: string,
-  ): Promise<ConfigRule> {
-    return request<ConfigRule>(
-      existingId ? `/config/rules/${existingId}` : "/config/rules",
-      token,
-      {
-        method: existingId ? "PUT" : "POST",
-        body: JSON.stringify(rule),
-      },
-    );
-  },
-
-  deleteRule(token: string, ruleId: string): Promise<void> {
-    return request<void>(`/config/rules/${encodeURIComponent(ruleId)}`, token, {
-      method: "DELETE",
-    });
-  },
-
   async uploadMedia(token: string, file: File): Promise<MediaResponse> {
     const form = new FormData();
     form.append("file", file);
@@ -279,9 +244,9 @@ export const api = {
     );
   },
 
-  async downloadCsv(token: string, mediaId?: string): Promise<Blob> {
+  async downloadPdf(token: string, mediaId?: string): Promise<Blob> {
     const path = mediaId ? `/stats/media/${encodeURIComponent(mediaId)}` : "/stats/global";
-    return (await fetchResponse(`${path}?format=csv`, token)).blob();
+    return (await fetchResponse(`${path}?format=pdf`, token)).blob();
   },
 };
 
